@@ -23,8 +23,10 @@
  *   Issue #1 item 10 (breaking, v0.16): `outlet_new` INSERTS each new outlet to
  *   the LEFT and the index is the position from the left, so the creation order
  *   is post, error, ch(n-1) … ch0 to end up with ch0 leftmost. MSP's `outs[]`
- *   carries only the SIGNAL outlets, in creation order ⇒ OCH[ch] =
- *   outs[n-1-ch] in perform64 (measured: `info` reports numouts = nchan).
+ *   carries only the SIGNAL outlets, in LEFT-TO-RIGHT position order (measured,
+ *   issue #4: with `outs[n-1-ch]` the stereo channels came out swapped) ⇒ in
+ *   perform64 channel `ch` is simply `outs[ch]` (measured: `info` reports
+ *   numouts = nchan).
  *
  * Evaluated code receives `~sc3out` (base bus of THIS instance) and `~sc3n`
  * (channels), both in the topEnvironment: `Out.ar(~sc3out, sig)` or, directly,
@@ -61,7 +63,7 @@
 
 #include "Sc3Engine.h"
 
-#define SC3_TILDE_VERSION "0.16.1"
+#define SC3_TILDE_VERSION "0.16.2"
 
 /* Local gain ramp (anti-click). 8 ms is inaudible as a fade and is enough for
    the cut not to be heard. SC's stop is queued AFTER the ramp reached
@@ -1135,9 +1137,9 @@ static void sc3_perform64(t_sc3 *x, t_object *dsp64, double **ins, long numins,
 	const long nch = x->nchan;
 	/* Measured (Max 9.2, `info` → `dsp64: numouts=2` with nch=2): MSP hands
 	   `outs[]` over with ONE ENTRY PER **SIGNAL** OUTLET — the two text outlets are
-	   not in the array — always in CREATION order. So the earlier `numouts < nch+2`
-	   bailed on every block (silence, no crash, World kept running) and the slots
-	   must be mirrored by `nch-1-ch`, not `nch+1-ch`. */
+	   not in the array — in LEFT-TO-RIGHT position order, whatever the creation
+	   order was. So the earlier `numouts < nch+2` bailed on every block (silence,
+	   no crash, World kept running) and the slot of channel `ch` is `outs[ch]`. */
 	if (nch <= 0 || numouts < nch || !outs[0]) {
 		for (long i = 0; i < numouts; i++)
 			if (outs[i])
@@ -1147,13 +1149,10 @@ static void sc3_perform64(t_sc3 *x, t_object *dsp64, double **ins, long numins,
 
 	/* Issue #1 item 10: for the patch cords, channel `ch` IS outlet `ch`, and the
 	   outlets were created post, error, ch(n-1) … ch0 (each new outlet goes to the
-	   LEFT, so the visual order ends up ch0, ch1, …, error, post). `outs[]` carries
-	   only the signal outlets, in creation order ⇒ outs[0] = ch(n-1) …
-	   outs[n-1] = ch0. OCH[] is the mirror: the only place where this mapping
-	   exists (creation, this array and sc3_assist are the three places that agree). */
-	double *och[16];
-	for (long ch = 0; ch < nch; ++ch)
-		och[ch] = outs[nch - 1 - ch];
+	   LEFT, so the visual order ends up ch0, ch1, …, error, post). `outs[]` follows
+	   that visual order, so the descending creation is exactly what puts channel
+	   `ch` in `outs[ch]`: no mirror here (issue #4 measured that the earlier
+	   `outs[nch-1-ch]` swapped the stereo channels). */
 
 	// Gain ramp (5 ms): cutting to zero mid-wave produces a broadband click. The
 	// target is set by main (panic → 0, eval → 1).
@@ -1168,10 +1167,10 @@ static void sc3_perform64(t_sc3 *x, t_object *dsp64, double **ins, long numins,
 	Sc3Engine &eng = Sc3Engine::instance();
 	bool ok = false;
 	if (eng.isReady())
-		ok = eng.pull(x->cur, x->busoff, (int)nch, och, sampleframes);
+		ok = eng.pull(x->cur, x->busoff, (int)nch, outs, sampleframes);
 	if (!ok)
 		for (long ch = 0; ch < nch; ++ch)
-			memset(och[ch], 0, (size_t)sampleframes * sizeof(double));
+			memset(outs[ch], 0, (size_t)sampleframes * sizeof(double));
 
 	// There is a single gain ramp for all channels (the fade belongs to the
 	// object, not to a channel). The target is set by main (panic → 0, eval → 1).
@@ -1187,7 +1186,7 @@ static void sc3_perform64(t_sc3 *x, t_object *dsp64, double **ins, long numins,
 		}
 		if (g != 1.0f)
 			for (long ch = 0; ch < nch; ++ch)
-				och[ch][i] *= (double)g;
+				outs[ch][i] *= (double)g;
 	}
 	x->gain = g;
 
@@ -1198,7 +1197,7 @@ static void sc3_perform64(t_sc3 *x, t_object *dsp64, double **ins, long numins,
 	{
 		float pk = 0.0f;
 		for (long ch = 0; ch < nch; ++ch) {
-			const double *o = och[ch];
+			const double *o = outs[ch];
 			for (long i = 0; i < sampleframes; ++i) {
 				const double a = o[i] < 0.0 ? -o[i] : o[i];
 				if (a > pk)
@@ -1491,8 +1490,7 @@ static void *sc3_new(t_symbol *s, long argc, t_atom *argv)
 	   position from the left, so to get `0..n-1 = audio ch 0..n-1` the audio has to
 	   be created LAST and in DESCENDING order: the visual order ends up
 	   ch0 | ch1 | … | ch(n-1) | error | post ⇒ 0 = ch0, n = error, n+1 = post. The
-	   audio side needs the mirror in perform64 (OCH[]), which is the only place
-	   where the mapping lives. */
+	   audio side needs no mirror in perform64 (`outs[]` follows the same order). */
 	x->out_post = outlet_new(x, NULL);
 	x->out_err  = outlet_new(x, NULL);
 	for (long ch = x->nchan; ch-- > 0; )

@@ -305,13 +305,13 @@
             },
             {
                 "patchline": {
-                    "destination": [ "obj-11", 0 ],
+                    "destination": [ "obj-11", 1 ],
                     "source": [ "obj-21", 1 ]
                 }
             },
             {
                 "patchline": {
-                    "destination": [ "obj-11", 1 ],
+                    "destination": [ "obj-11", 0 ],
                     "source": [ "obj-21", 0 ]
                 }
             },
