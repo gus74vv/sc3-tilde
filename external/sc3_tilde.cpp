@@ -63,7 +63,7 @@
 
 #include "Sc3Engine.h"
 
-#define SC3_TILDE_VERSION "0.16.2"
+#define SC3_TILDE_VERSION "0.16.3"
 
 /* Local gain ramp (anti-click). 8 ms is inaudible as a fade and is enough for
    the cut not to be heard. SC's stop is queued AFTER the ramp reached
@@ -763,6 +763,7 @@ static void sc3_send(t_sc3 *x, t_symbol *s, long argc, t_atom *argv)
    ~sc3out/~sc3n hold what belongs to this object while its code runs:
      Out.ar(~sc3out, sig)        — route to THIS sc3~'s buses
      Ndef(...).play              — .play takes ~sc3out (SCMaxCompat module)
+     { ... }.play                — same default for Function:play (outbus)
    Note: it is sclang's topEnvironment, so it holds for the synchronous eval (what
    gets deferred to a Routine/clock sees the last evaluated value; there it is
    better to pass the bus explicitly).

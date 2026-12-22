@@ -309,6 +309,67 @@ if(Ndef(\mtnpn2).monitor.outs == [1, 0]) { "SC3PNOK2".postln }
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
 
+	// --- 7d. Function.play uses ~sc3out too (SCMaxCompat module) --------------
+	// `{ ... }.play` is Function:play (Common/Control/asDefName.sc), whose stock
+	// default `outbus` is the literal 0: in a 2nd instance it wrote into the 1st
+	// one's bus block (audible, no error, wrong object) while Ndef(...).play
+	// already honoured ~sc3out. Same default now; an explicit `outbus:` wins and
+	// outside a sc3~ (no ~sc3out) it still falls back to 0.
+	{
+		const std::string setup =
+		    "topEnvironment.put(\\sc3out, 2); topEnvironment.put(\\sc3n, 2);";
+		auto settle = [&](long bus, int nch, std::vector<double> **out) {
+			Sc3AudioCursor c;
+			double *o[2] = {out[0]->data(), nch > 1 ? out[1]->data() : nullptr};
+			eng.resetCursor(c);
+			eng.pull(c, bus, nch, o, 512); // margin for the /s_new
+			std::this_thread::sleep_for(std::chrono::milliseconds(60));
+			eng.resetCursor(c);
+			std::fill(out[0]->begin(), out[0]->end(), 0.0);
+			if (nch > 1)
+				std::fill(out[1]->begin(), out[1]->end(), 0.0);
+			eng.pull(c, bus, nch, o, 512);
+		};
+		// stereo Function: bus 2 (300 Hz) and bus 3 (700 Hz), bus 0 stays silent.
+		evalWaitSetup(eng, setup,
+		    "y = { SinOsc.ar([300, 700], 0, 0.2) }.play; \"SC3FNOK\".postln;",
+		    "SC3FNOK");
+		std::vector<double> l(512, 0.0), r(512, 0.0), z0(512, 0.0);
+		std::vector<double> *st[2] = {&l, &r};
+		settle(2, 2, st);
+		std::vector<double> *mono[2] = {&z0, &z0};
+		settle(0, 1, mono);
+		check(rms(l) > 0.05 && rms(r) > 0.05,
+		      std::string("a bare { ... }.play takes ~sc3out (buses 2 and 3 sound: RMS ") +
+		          std::to_string(rms(l)) + " / " + std::to_string(rms(r)) + ")");
+		check(rms(z0) < 0.001,
+		      "it no longer lands on the first instance's block (bus 0 silent): RMS " +
+		          std::to_string(rms(z0)));
+		// an explicit outbus wins over ~sc3out.
+		evalWaitSetup(eng, setup,
+		    "y.free; y = { SinOsc.ar(300, 0, 0.2) }.play(outbus: 4); "
+		    "\"SC3FNOK2\".postln;",
+		    "SC3FNOK2");
+		settle(4, 1, mono);
+		const double rms4 = rms(z0);
+		check(rms4 > 0.05,
+		      "an explicit play(outbus: 4) wins over ~sc3out (RMS " +
+		          std::to_string(rms4) + ")");
+		// outside a sc3~ (no ~sc3out) the stock default (bus 0) stays.
+		evalWait(eng, R"SC3(
+topEnvironment.put(\sc3out, nil);
+y.free; y = { SinOsc.ar(300, 0, 0.2) }.play;
+"SC3FNOK3".postln;
+)SC3", "SC3FNOK3");
+		settle(0, 1, mono);
+		const double rms0 = rms(z0);
+		check(rms0 > 0.05,
+		      "without ~sc3out a bare Function.play falls back to bus 0 (RMS " +
+		          std::to_string(rms0) + ")");
+		eng.eval("y.free; y = nil;");
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	}
+
 	// --- 7b. a pushed ProxySpace does not break the routing ----------
 	// `ProxySpace.push` leaves currentEnvironment as a LazyEnvir, and reading a
 	// MISSING key there CREATES a NodeProxy for it (LazyEnvir:at). The bus used to

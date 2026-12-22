@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// 8_SC3Routing.sc — 3.5: JITLib `.play` / `.playN` honour the bus of the sc3~ instance
+// 8_SC3Routing.sc — 3.5: a bare `.play` / `.playN` honours the bus of the sc3~
+// instance, for JITLib (`Ndef`) and for `{ ... }.play` alike
 //
 // `Ndef(...).play` is `BusPlug:play` (NodeProxy : BusPlug, see
 // JITLib/ProxySpace/BusPlug.sc) and already accepts `out:`/`numChannels:`. When the
@@ -7,11 +8,15 @@
 // instance) and `~sc3n` (channels) into the topEnvironment, so using them as
 // defaults is enough here: a bare `.play` goes to the object's bus and a bare
 // `.playN` to its bus range (`playN` is no longer needed, only for reordering).
+// `{ ... }.play` is `Function:play` (a different path, see the end of the file),
+// whose stock `outbus` default is the literal 0; it gets the same default here.
 //
 //   Ndef(\x, { SinOsc.ar(440) }).play;          // ⇒ monitors on ~sc3out
 //   Ndef(\x, { SinOsc.ar(440) }).play(out: 3);  // explicit out wins
 //   Ndef(\x, { SinOsc.ar([440, 660]) }).playN;  // ⇒ ~sc3out .. ~sc3out+1
 //   Ndef(\x, { SinOsc.ar([440, 660]) }).playN([1, 0]); // swapped, as stock
+//   { SinOsc.ar(440) ! 2 }.play;                // ⇒ Synth on ~sc3out
+//   { SinOsc.ar(440) ! 2 }.play(outbus: 3);     // explicit outbus wins
 //
 // The bus is read from `topEnvironment` and NOT from `currentEnvironment`: inside a
 // `ProxySpace` (any `LazyEnvir`) reading a MISSING key CREATES a NodeProxy for it
@@ -29,7 +34,9 @@
 //
 //  * `~sc3out` lives in the topEnvironment, so it is valid for the synchronous
 //    eval. A `.play`/`.playN` deferred from a Routine/clock sees the last evaluated
-//    bus: pass `out:`/`outs:` (or capture the bus before deferring).
+//    bus: pass `out:`/`outs:` (or `outbus:` for `{ ... }.play`), or capture the bus
+//    before deferring. `send` does not run the setup at all: there the pair keeps
+//    the value of the last `eval`.
 //  * INSIDE a pushed ProxySpace the `~sc3out` of USER code is a JITLib variable
 //    again: `LazyEnvir:at` creates a NodeProxy and `NodeProxy.asControlInput`
 //    (BusPlug.sc:92) answers with its OWN `busArg`, so `Out.ar(~sc3out, sig)`
@@ -59,5 +66,41 @@
 	playN { |outs, amps, ins, vol, fadeTime, group, addAction|
 		outs = outs ?? { topEnvironment.at(\sc3out) };
 		^super.playN(outs, amps, ins, vol, fadeTime, group, addAction)
+	}
+}
+
+// `{ ... }.play` is `Function:play` (Common/Control/asDefName.sc), a different path:
+// it calls `GraphBuilder.wrapOut` and builds its own Synth with `outbus = 0` as the
+// literal default, so in a 2nd instance it wrote into the 1st one's bus block
+// (audible, no error, wrong object) while `Ndef(...).play` already honoured
+// `~sc3out`. Same default here: a nil `outbus` takes `~sc3out`, and 0 when there is
+// no `~sc3out` (stock behaviour outside a `sc3~`). An explicit `play(outbus: 4)`
+// wins. The body mirrors the stock method (asDefName.sc:44) because a class
+// extension cannot reach the method it replaces through `super`; keep it in sync
+// with `vendor/supercollider` (pinned 3.14.1) if `Function:play` ever changes.
++ Function {
+	play { |target, outbus, fadeTime = 0.02, addAction = \addToHead, args|
+		var def, synth, server, synthMsg;
+		outbus = outbus ?? { topEnvironment.at(\sc3out) } ? 0;
+		target = target.asTarget;
+		server = target.server;
+		if (server.serverRunning.not) {
+			("server '" ++ server.name ++ "' not running.").warn;
+			^nil
+		};
+		def = this.asSynthDef(fadeTime: fadeTime,
+			name: SystemSynthDefs.generateTempName);
+		synth = Synth.basicNew(def.name, server);
+		// if notifications are enabled on the server, use the n_end signal to
+		// remove the temp synthdef
+		if (server.notified) {
+			OSCFunc({
+				server.sendMsg(\d_free, def.name);
+			}, '/n_end', server.addr, argTemplate: [synth.nodeID]).oneShot;
+		};
+		synthMsg = synth.newMsg(target,
+			[\i_out, outbus, \out, outbus] ++ args, addAction);
+		def.doSend(server, synthMsg);
+		^synth
 	}
 }
