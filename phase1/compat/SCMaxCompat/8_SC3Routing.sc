@@ -54,9 +54,9 @@
 //    the bus before the `push`. Fixed neither here nor by overriding
 //    `LazyEnvir:at`, which was rejected: it would reserve the two keys inside
 //    EVERY ProxySpace and change stock JITLib for everyone.
-//  * A literal `Out.ar(0, ...)` inside a SynthDef cannot be redirected: give the
-//    SynthDef an `out` argument (the one a Pbind event fills with its `\out`, or
-//    drive it from `~sc3out`).
+//  * A SynthDef that hardcodes `Out.ar(0, ...)` and takes no bus argument cannot be
+//    redirected: give it an `out` (or initial-rate `i_out`) argument, which a Pbind
+//    event fills with its `\out`, or drive it from `~sc3out`.
 //
 // Note that a bare `~sc3out` inside a pushed ProxySpace still goes through
 // LazyEnvir (it is a different environment), so there the JITLib way is the right

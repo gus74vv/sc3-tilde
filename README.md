@@ -366,9 +366,9 @@ message) and try `snip.1` … `snip.4`.
   plays a `Routine`). A bare function handed to `clock.sched`/`defer` does not go
   through that path: give it the bus explicitly (`out:` for an `Ndef`, `outbus:`
   for `{ ... }.play`).
-* **A SynthDef's literal `Out.ar(0, …)` stays on bus 0.** Give the SynthDef an `out`
-  argument (a pattern event fills it with its `\out`, which defaults to `~sc3out`), or
-  drive it from `~sc3out`.
+* **A SynthDef that hardcodes `Out.ar(0, …)` with no bus argument stays on bus 0.**
+  Give it an `out` (or initial-rate `i_out`) argument: a pattern event fills it with
+  its `\out` (which defaults to `~sc3out`), or drive it from `~sc3out`.
 * `Buffer:setn` takes pairs: `setn(0, [ … ])`.
 * The user's `startup.scd` runs **twice** when the SC IDE is also open (one sclang per
   app). Harmless, but it explains duplicated posts.

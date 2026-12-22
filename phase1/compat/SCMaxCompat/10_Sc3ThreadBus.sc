@@ -74,8 +74,9 @@
 //
 // NOT covered, and documented in the README: a bare function handed to
 // `clock.sched`/`defer` (it runs in the clock's own thread, no snapshot). A
-// SynthDef with a literal `Out.ar(0, ...)` is a different thing (not a deferral):
-// give it an `out` argument, which a pattern event fills with its `\out`.
+// SynthDef that hardcodes `Out.ar(0, ...)` with no bus argument is a different
+// thing (not a deferral): give it an `out` (or `i_out`) argument, which a pattern
+// event fills with its `\out`.
 //
 // Leak bound: a stopped Routine gets no sclang callback (the VM primitive
 // `_RoutineStop` just marks the thread done), so entries are pruned lazily:
