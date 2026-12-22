@@ -357,12 +357,13 @@ message) and try `snip.1` … `snip.4`.
   `topEnvironment`. Inside a space use
   `~out.play`, `topEnvironment.at(\sc3out)`, or capture the bus before the `push`
   (`b = ~sc3out; p = ProxySpace.push(s.boot); … Out.ar(b, sig)`). A `.play` deferred
-  from a `Routine` carries the bus of the eval that started it (the module snapshots
-  `~sc3out` when `.play` is called), so it keeps sounding on the right instance even
-  if another `sc3~` is evaluated in between. A `Task`, a `Tdef(...).play` (same
-  `PauseStream` path as a `Task`; `Tdef(...).fork` *is* covered — it plays a `Routine`),
-  or a bare function handed to `clock.sched`/`defer`, does not go through that path:
-  give it the bus explicitly (`out:` for an `Ndef`, `outbus:` for `{ ... }.play`).
+  from a `Routine`, a `Task` or `Tdef(...).play` carries the bus of the eval that
+  started it (the module snapshots `~sc3out` when `.play` is called, and a `.play`
+  started inside a thread that already carries a bus inherits it), so it keeps
+  sounding on the right instance even if another `sc3~` is evaluated in between.
+  `Tdef(...).fork` is covered too (it plays a `Routine`). A bare function handed to
+  `clock.sched`/`defer` does not go through that path: give it the bus explicitly
+  (`out:` for an `Ndef`, `outbus:` for `{ ... }.play`).
 * `Buffer:setn` takes pairs: `setn(0, [ … ])`.
 * The user's `startup.scd` runs **twice** when the SC IDE is also open (one sclang per
   app). Harmless, but it explains duplicated posts.
