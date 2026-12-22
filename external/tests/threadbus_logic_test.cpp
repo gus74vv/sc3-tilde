@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // threadbus_logic_test.cpp — logic gate of the per-instance bus for a deferred
-// `.play` (SCMaxCompat/9_Sc3ThreadBus.sc). NO server, NO World, NO Max: it only
-// exercises the sclang side (the registry, the Stream:play snapshot and the
+// `.play` (SCMaxCompat/10_Sc3ThreadBus.sc). NO server, NO World, NO Max: it only
+// exercises the sclang side (the registry, the `.play` snapshots and the
 // resolution order of 8_SC3Routing.sc).
 //
 // The race the fix targets (reproduced 22-dic with two `[sc3~]` objects):
 //   eval A (instance buses 2/3) creates a Routine and plays it;
 //   eval B (instance buses 0/1) runs afterwards and overwrites ~sc3out;
 //   when the Routine wakes up it must STILL see bus 2, not the global 0.
-// The snapshot is taken SYNCHRONOUSLY at `.play` time (Stream:play runs during
-// the eval), so the registry can be checked without waiting for the clock.
+// The snapshot is taken SYNCHRONOUSLY at `.play` time (Routine:play /
+// PauseStream:refresh / Task:refresh run during the eval), so the registry can be
+// checked without waiting for the clock. The end-to-end deferred run (real
+// TempoClock, audio on the buses) lives in multi_test.cpp, test 7e.
+//
+// The class library is the fixture `../build/cl/SCClassLibrary` (stock +
+// SCMaxCompat, symlinked from build/SCClassLibrary); the Makefile refreshes the
+// module copy so this never runs against a stale 10_Sc3ThreadBus.sc.
 //
 // Usage: make -C external threadbus_logic_test
 #include "../phase1/TestClient.h"
@@ -33,6 +39,9 @@ static std::string run(TestClient &c, const std::string &code)
 	return c.mPost;
 }
 
+static const char *kClearRegistry =
+    "SC3ThreadBus.registry.keys.as(Array).do({ |k| SC3ThreadBus.registry.removeAt(k) });\n";
+
 int main()
 {
 	// unbuffered: the harness can crash at shutdown (boost/asio teardown) and a
@@ -43,13 +52,19 @@ int main()
 		std::printf("[FAIL] boot: %s\n%s\n", client.mPost.c_str(), client.mErr.c_str());
 		return 1;
 	}
-	check(true, "sclang booted with stock + SCMaxCompat (9_Sc3ThreadBus compiled)");
+	check(true, "sclang booted with stock + SCMaxCompat (10_Sc3ThreadBus compiled)");
 
-	// 0) The module is loaded and the registry exists.
+	// 0) The module is loaded and its API exists.
 	{
-		const std::string out = run(client, "SC3ThreadBus.registry.notNil.postln;");
+		const std::string out = run(client, R"SC3(
+SC3ThreadBus.registry.notNil.postln;
+SC3ThreadBus.defaultBus.class.postln;
+)SC3");
 		check(out.find("true") != std::string::npos,
 		      "SC3ThreadBus.registry exists after boot: " + out);
+		check(out.find("Interpreter") == std::string::npos &&
+		          out.find("DoesNotUnderstand") == std::string::npos,
+		      "SC3ThreadBus.defaultBus is defined: " + out);
 	}
 
 	// 1) The race: ~sc3out = 2, play a Routine (the snapshot is synchronous),
@@ -91,14 +106,17 @@ topEnvironment.put(\sc3out, 0);
 	}
 
 	// 3) Retro-compatibility: a SYNCHRONOUS resolution (main thread, no registry
-	//    entry) still falls through to ~sc3out.
+	//    entry) falls through to ~sc3out via defaultBus, and bus itself is nil.
 	{
 		const std::string out = run(client, R"SC3(
 topEnvironment.put(\sc3out, 6);
-("SYNC=" ++ (SC3ThreadBus.bus ?? { topEnvironment.at(\sc3out) })).postln;
+("SYNC=" ++ SC3ThreadBus.defaultBus.asString).postln;
+("SYNCNIL=" ++ SC3ThreadBus.bus.asString).postln;
 )SC3");
 		check(out.find("SYNC=6") != std::string::npos,
-		      "a synchronous resolution falls through to ~sc3out (6): " + out);
+		      "defaultBus in a synchronous eval falls through to ~sc3out (6): " + out);
+		check(out.find("SYNCNIL=nil") != std::string::npos,
+		      "bus is nil outside a snapshotted thread: " + out);
 	}
 
 	// 4) No ~sc3out context: the snapshot stores nothing, the resolution is nil
@@ -119,60 +137,114 @@ SC3ThreadBus.snapshot(~r3);
 	//    would overflow TempoClock's queue, a test artifact). Unplayed Routines
 	//    are state tInit, not tDone, so this exercises the drop-to-limit fallback.
 	{
-		const std::string sizeOut = run(client, R"SC3(
+		std::string code = kClearRegistry;
+		code += R"SC3(
 topEnvironment.put(\sc3out, 1);
 1000.do { SC3ThreadBus.snapshot(Routine { 1 }) };
-SC3ThreadBus.registry.size.postln;
-)SC3");
-		const bool noError = sizeOut.find("ERROR") == std::string::npos &&
-		                     sizeOut.find("not understood") == std::string::npos &&
-		                     sizeOut.find("full") == std::string::npos;
-		check(noError, "prune ran over 1000 snapshots without error: " + sizeOut);
-		// snapshot/post nothing else, so the only posted value is the size number
-		const long size = std::atol(sizeOut.c_str());
-		std::printf("       (posted registry size = %ld)\n", size);
-		check(size > 0 && size <= 512,
-		      "the registry size stays within the 512 limit: " + sizeOut);
+("SIZE=" ++ SC3ThreadBus.registry.size).postln;
+)SC3";
+		const std::string out = run(client, code);
+		const bool noError = out.find("ERROR") == std::string::npos &&
+		                     out.find("not understood") == std::string::npos;
+		check(noError, "prune ran over 1000 snapshots without error: " + out);
+		check(out.find("SIZE=512") != std::string::npos,
+		      "the saturated registry stays exactly at the 512 cap: " + out);
 	}
 
-	// 6) Scope boundary, empirically (the Tdef question). The snapshot hook is
-	//    on `+ Routine { play }`. `Routine{...}.play` snapshots the bus into the
-	//    registry; `Tdef(...).play` and `Task({...}).play` route through
-	//    `PauseStream:play` (TaskProxy:play -> playOnce -> PauseStream.play, which
-	//    launches via clock.schedAbs at Stream.sc:355), never through
-	//    `Routine:play` -- so they take NO snapshot. With no registry entry the
-	//    deferred body's SC3ThreadBus.bus is nil and 8_SC3Routing falls back to
-	//    the global ~sc3out. (Headless has no clock pump, so the body is not run
-	//    here; the decisive synchronous fact is that .play leaves the registry
-	//    untouched.) The registry is emptied first: test 5 left it at the 512
-	//    cap, where a fresh snapshot would prune and skew the counts.
+	// 6) The prune drops DEAD threads first (state 6 = tDone), keeping the live
+	//    ones. One finished Routine + live ones up to the cap: the next snapshot
+	//    prunes the dead entry instead of evicting a live one.
 	{
-		const std::string out = run(client, R"SC3(
-("TDEF-AVAIL=" ++ Tdef.notNil.asString).postln;
-SC3ThreadBus.registry.keys.as(Array).do({ |k| SC3ThreadBus.registry.removeAt(k) });
-topEnvironment.put(\sc3out, 2);
-~r = Routine { 1 }.play;
-("ROUTINE-SIZE=" ++ SC3ThreadBus.registry.size).postln;
-("ROUTINE-CARRIES=" ++ SC3ThreadBus.registry.at(~r)).postln;
-Tdef(\scopeTest, { 1 }).play;
-("TDEF-SIZE=" ++ SC3ThreadBus.registry.size).postln;
-Task({ 1 }).play;
-("TASK-SIZE=" ++ SC3ThreadBus.registry.size).postln;
-~unsnap = Routine { ("UNSNAP-BUS=" ++ SC3ThreadBus.bus.asString).postln; };
-~unsnap.value;
-)SC3");
-		check(out.find("TDEF-AVAIL=true") != std::string::npos,
-		      "JITLib Tdef is available in the headless boot: " + out);
-		check(out.find("ROUTINE-SIZE=1") != std::string::npos,
-		      "Routine.play snapshots: the registry grows to 1: " + out);
-		check(out.find("ROUTINE-CARRIES=2") != std::string::npos,
-		      "the Routine snapshot carries bus 2: " + out);
-		check(out.find("TDEF-SIZE=1") != std::string::npos,
-		      "Tdef.play takes NO snapshot (registry stays 1) -> uncovered: " + out);
-		check(out.find("TASK-SIZE=1") != std::string::npos,
-		      "Task.play takes NO snapshot (registry stays 1) -> uncovered: " + out);
-		check(out.find("UNSNAP-BUS=nil") != std::string::npos,
-		      "a thread with no registry entry resolves to nil (-> ~sc3out fallback): " + out);
+		std::string code = kClearRegistry;
+		code += R"SC3(
+topEnvironment.put(\sc3out, 3);
+~dead = Routine { 1 }; ~dead.value;
+SC3ThreadBus.snapshot(~dead);
+511.do { SC3ThreadBus.snapshot(Routine { 1 }) };
+("AT-CAP=" ++ SC3ThreadBus.registry.size).postln;
+SC3ThreadBus.snapshot(Routine { 1 });
+("DEAD-DROPPED=" ++ SC3ThreadBus.registry.at(~dead).isNil).postln;
+("SIZE-AFTER=" ++ SC3ThreadBus.registry.size).postln;
+)SC3";
+		const std::string out = run(client, code);
+		check(out.find("AT-CAP=512") != std::string::npos,
+		      "the registry is at the cap before the pruning snapshot: " + out);
+		check(out.find("DEAD-DROPPED=true") != std::string::npos,
+		      "prune drops the finished Routine's entry: " + out);
+		check(out.find("SIZE-AFTER=512") != std::string::npos,
+		      "the live entries stay (size back at 512 after the new put): " + out);
+	}
+
+	// 7) Nested deferral: a Routine started from INSIDE a thread that already
+	//    carries a bus inherits it instead of re-reading ~sc3out (which by then
+	//    may be another instance's bus). Regression: the first version of
+	//    *snapshot read topEnvironment directly and the inner Routine took 0.
+	{
+		std::string code = kClearRegistry;
+		code += R"SC3(
+topEnvironment.put(\sc3out, 2); topEnvironment.put(\sc3n, 2);
+~outer = Routine { ~inner = Routine { 1 }.play; };
+SC3ThreadBus.snapshot(~outer);
+topEnvironment.put(\sc3out, 0);
+~outer.value;
+("OUTER=" ++ SC3ThreadBus.registry.at(~outer)).postln;
+("INNER=" ++ SC3ThreadBus.registry.at(~inner)).postln;
+)SC3";
+		const std::string out = run(client, code);
+		check(out.find("OUTER=2") != std::string::npos,
+		      "the outer Routine carries bus 2: " + out);
+		check(out.find("INNER=2") != std::string::npos,
+		      "a Routine played from inside it inherits 2 (not the global 0): " + out);
+	}
+
+	// 8) Task: `Task(...).play` goes through PauseStream:play -> Task:refresh,
+	//    which points `stream` at the Routine Task built at *new. That Routine is
+	//    the thread the body runs in and must carry the eval's bus.
+	{
+		std::string code = kClearRegistry;
+		code += R"SC3(
+topEnvironment.put(\sc3out, 4); topEnvironment.put(\sc3n, 2);
+~t = Task { ("TASKBUS=" ++ SC3ThreadBus.bus.asString).postln; };
+~t.play;
+topEnvironment.put(\sc3out, 0);
+("TASK-CARRIES=" ++ SC3ThreadBus.registry.at(~t.stream)).postln;
+~t.stream.value;
+)SC3";
+		const std::string out = run(client, code);
+		check(out.find("TASK-CARRIES=4") != std::string::npos,
+		      "Task.play snapshots its inner Routine with bus 4: " + out);
+		check(out.find("TASKBUS=4") != std::string::npos,
+		      "the Task body resolves to bus 4 after the overwrite: " + out);
+	}
+
+	// 9) Tdef: `Tdef(...).play` builds a PauseStream (TaskProxy:playOnce) whose
+	//    inner Routine is snapshotted by the PauseStream:refresh hook, and the
+	//    user function runs in the Prout Routine that TaskProxy:embedInStream
+	//    creates at wake-up time (inherits the bus from the PauseStream Routine).
+	//    `Tdef(...).fork` plays a Routine instead, so Routine:play covers it.
+	{
+		std::string code = kClearRegistry;
+		code += R"SC3(
+topEnvironment.put(\sc3out, 5); topEnvironment.put(\sc3n, 2);
+Tdef(\scopeTest, { ("TDEFBUS=" ++ SC3ThreadBus.bus.asString).postln; }).play;
+("TDEF-CARRIES=" ++ SC3ThreadBus.registry.at(Tdef(\scopeTest).player.stream)).postln;
+topEnvironment.put(\sc3out, 0);
+Tdef(\scopeTest).player.stream.value;
+topEnvironment.put(\sc3out, 5);
+~fr = Tdef(\forkTest, { ("FORKBUS=" ++ SC3ThreadBus.bus.asString).postln; }).fork;
+("FORK-CARRIES=" ++ SC3ThreadBus.registry.at(~fr)).postln;
+topEnvironment.put(\sc3out, 0);
+~fr.value;
+)SC3";
+		const std::string out = run(client, code);
+		check(out.find("TDEF-CARRIES=5") != std::string::npos,
+		      "Tdef(...).play snapshots the PauseStream Routine with bus 5: " + out);
+		check(out.find("TDEFBUS=5") != std::string::npos,
+		      "the Tdef function resolves to bus 5 after the overwrite: " + out);
+		check(out.find("FORK-CARRIES=5") != std::string::npos,
+		      "Tdef(...).fork snapshots its Routine with bus 5: " + out);
+		check(out.find("FORKBUS=5") != std::string::npos,
+		      "the forked Tdef body resolves to bus 5 after the overwrite: " + out);
 	}
 
 	client.shutdownLibrary();

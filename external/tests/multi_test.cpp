@@ -370,6 +370,72 @@ y.free; y = { SinOsc.ar(300, 0, 0.2) }.play;
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
 
+	// --- 7e. a .play deferred from a Routine/Task/Tdef keeps its instance bus ---
+	// The race (10_Sc3ThreadBus.sc): eval A (instance bus 2) starts a deferral that
+	// plays a Synth a bit later; eval B (instance bus 0) runs before it wakes and
+	// overwrites ~sc3out. The snapshot taken at .play time must make the deferred
+	// .play land on bus 2, not on the last eval's bus. Routine, Task and
+	// Tdef(...).play take different paths (Stream:play, PauseStream/Task:refresh,
+	// PauseStream:refresh + Prout:asStream), so all three are exercised here end
+	// to end: real TempoClock, real audio on the buses.
+	{
+		const std::string setupA =
+		    "topEnvironment.put(\\sc3out, 2); topEnvironment.put(\\sc3n, 2);";
+		const std::string setupB =
+		    "topEnvironment.put(\\sc3out, 0); topEnvironment.put(\\sc3n, 2);";
+		auto settleOne = [&](long bus, std::vector<double> &out) {
+			Sc3AudioCursor c;
+			double *o[1] = {out.data()};
+			eng.resetCursor(c);
+			eng.pull(c, bus, 1, o, 512); // margin for the /s_new
+			std::this_thread::sleep_for(std::chrono::milliseconds(60));
+			eng.resetCursor(c);
+			std::fill(out.begin(), out.end(), 0.0);
+			eng.pull(c, bus, 1, o, 512);
+		};
+		auto runDeferred = [&](const std::string &label, const std::string &code,
+		                       const std::string &marker) {
+			eng.evalWithSetup(setupA, code);
+			// the other instance is evaluated BEFORE the deferral wakes up
+			eng.evalWithSetup(setupB, "\"SC3B\".postln;");
+			std::string acc;
+			const auto t0 = std::chrono::steady_clock::now();
+			while (std::chrono::duration_cast<std::chrono::milliseconds>(
+			           std::chrono::steady_clock::now() - t0)
+			           .count() < 4000) {
+				acc += eng.takePost();
+				if (acc.find(marker) != std::string::npos)
+					break;
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			}
+			check(acc.find(marker) != std::string::npos,
+			      label + ": the deferred .play ran: " + acc);
+			std::vector<double> b2(512, 0.0), b0(512, 0.0);
+			settleOne(2, b2);
+			settleOne(0, b0);
+			check(rms(b2) > 0.05,
+			      label + " lands on its own instance bus 2 (RMS " +
+			          std::to_string(rms(b2)) + ")");
+			check(rms(b0) < 0.001,
+			      label + " does not land on the last eval's bus 0 (RMS " +
+			          std::to_string(rms(b0)) + ")");
+		};
+		runDeferred("a deferred Routine.play",
+		            "y.free; y = nil; ~rt = Routine({ 0.3.wait; "
+		            "y = { SinOsc.ar(300, 0, 0.2) }.play; \"SC3RTDONE\".postln }).play;",
+		            "SC3RTDONE");
+		runDeferred("a deferred Task.play",
+		            "y.free; y = nil; ~tk = Task({ 0.3.wait; "
+		            "y = { SinOsc.ar(300, 0, 0.2) }.play; \"SC3TKDONE\".postln }).play;",
+		            "SC3TKDONE");
+		runDeferred("a deferred Tdef(...).play",
+		            "y.free; y = nil; Tdef(\\mtdef, { 0.3.wait; "
+		            "y = { SinOsc.ar(300, 0, 0.2) }.play; \"SC3TDDONE\".postln }).play;",
+		            "SC3TDDONE");
+		eng.eval("Tdef(\\mtdef).stop; Tdef(\\mtdef).clear; y.free; y = nil;");
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	}
+
 	// --- 7b. a pushed ProxySpace does not break the routing ----------
 	// `ProxySpace.push` leaves currentEnvironment as a LazyEnvir, and reading a
 	// MISSING key there CREATES a NodeProxy for it (LazyEnvir:at). The bus used to
