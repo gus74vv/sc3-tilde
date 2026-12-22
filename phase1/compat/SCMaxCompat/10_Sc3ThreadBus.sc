@@ -14,8 +14,8 @@
 // there. This hook snapshots it into a registry keyed by the thread object
 // (identity, not name) BEFORE the clock is touched; when the thread wakes up,
 // `thisThread` IS that thread (the Routine, or the internal Routine of a Task /
-// Tdef), and the three `.play` defaults in 8_SC3Routing.sc consult the registry
-// first:
+// Tdef / EventStreamPlayer), and the `.play` / event defaults in 8_SC3Routing.sc
+// consult the registry first:
 //
 //   explicit out:/outbus:  >  registry[thisThread]  >  ~sc3out  >  0
 //
@@ -57,11 +57,25 @@
 //                             Routine is born at WAKE-UP time inside the PauseStream's
 //                             Routine, and `*snapshot`'s `*defaultBus` makes it inherit
 //                             that bus.
+//   + EventStreamPlayer { *new }  Patterns (Pbind, Pdef/Pbindef, asEventStreamPlayer,
+//                             PatternConductor, ...) run in an EventStreamPlayer: the
+//                             pattern body (Pfunc, \do, \finish, ...) executes in the
+//                             `stream` Routine (Pattern:asStream / Pprotect.asStream),
+//                             while `Event:play` executes in the player's `routine`
+//                             (Stream.sc:491 init -> prNext -> playAndDelta). Both are
+//                             snapshotted here, at construction time (synchronous with
+//                             the eval that called `.play`); every event then resolves
+//                             its default `out` through `defaultBus` (8_SC3Routing.sc,
+//                             `Event:play`), so the events themselves stay on the bus
+//                             of the eval that started the pattern even after another
+//                             sc3~ is evaluated. The *new body is mirrored (1 line);
+//                             `super.new` does reach `PauseStream:*new`, so only the
+//                             `.event_(...).init` part is repeated.
 //
 // NOT covered, and documented in the README: a bare function handed to
-// `clock.sched`/`defer` (it runs in the clock's own thread, no snapshot) and
-// `Pattern:play` (EventStreamPlayer overrides play/refresh, and a Pbind
-// redirects `out` through its events, not through ~sc3out).
+// `clock.sched`/`defer` (it runs in the clock's own thread, no snapshot). A
+// SynthDef with a literal `Out.ar(0, ...)` is a different thing (not a deferral):
+// give it an `out` argument, which a pattern event fills with its `\out`.
 //
 // Leak bound: a stopped Routine gets no sclang callback (the VM primitive
 // `_RoutineStop` just marks the thread done), so entries are pruned lazily:
@@ -97,7 +111,9 @@ SC3ThreadBus {
 	// started from inside another Routine keeps that Routine's bus.
 	*snapshot { |thread|
 		var bus;
-		if (thread.isNil) { ^nil };
+		// Only a Thread runs user code with `thisThread` pointing at it: a plain
+		// Stream (e.g. a PauseStream wrapping a non-Routine stream) is skipped.
+		if (thread.isNil or: { thread.isKindOf(Thread).not }) { ^nil };
 		bus = this.defaultBus;
 		if (bus.isNil) { ^nil }; // no sc3~ context: nothing to carry
 		if (registry.size >= kMaxEntries) { this.prune };
@@ -181,5 +197,20 @@ SC3ThreadBus {
 		var stream = Routine.new(routineFunc);
 		SC3ThreadBus.snapshot(stream);
 		^stream
+	}
+}
+
++ EventStreamPlayer {
+	// Patterns: Pbind/Pdef/Pbindef/PatternConductor all build an
+	// EventStreamPlayer synchronously during the `.play`. Its `routine` is the
+	// thread where `Event:play` runs (`prNext -> playAndDelta`), and `stream` is
+	// the Routine where the pattern body runs; both carry the bus of this eval.
+	// Mirrors stock `EventStreamPlayer:*new` (Stream.sc:496) — `super.new`
+	// reaches `PauseStream:*new` — and keeps the `.event_(...).init` chain.
+	*new { arg stream, event;
+		var player = super.new(stream).event_(event ?? { Event.default }).init;
+		SC3ThreadBus.snapshot(player.routine);
+		SC3ThreadBus.snapshot(stream);
+		^player
 	}
 }

@@ -17,6 +17,9 @@
 //   Ndef(\x, { SinOsc.ar([440, 660]) }).playN([1, 0]); // swapped, as stock
 //   { SinOsc.ar(440) ! 2 }.play;                // ⇒ Synth on ~sc3out
 //   { SinOsc.ar(440) ! 2 }.play(outbus: 3);     // explicit outbus wins
+//   Pbind(\degree, 0, \dur, 0.2).play;          // ⇒ events with out = ~sc3out
+//   Pbind(\degree, 0, \out, 3).play;            // explicit \out wins
+//   (note: 0).play;                             // ⇒ event out = ~sc3out
 //
 // The bus is read from `topEnvironment` and NOT from `currentEnvironment`: inside a
 // `ProxySpace` (any `LazyEnvir`) reading a MISSING key CREATES a NodeProxy for it
@@ -33,13 +36,15 @@
 // Limits (documented in the help and in the README):
 //
 //  * `~sc3out` lives in the topEnvironment, so it is valid for the synchronous
-//    eval. A `.play`/`.playN` deferred from a Routine, a Task or `Tdef(...).play`
-//    carries the bus of the eval that started it (10_Sc3ThreadBus.sc), so
-//    `SC3ThreadBus.defaultBus` resolves to that bus and not to the last one. A
-//    bare function handed to `clock.sched`/`defer` and `Pattern:play` are NOT
-//    covered: pass `out:`/`outs:` (or `outbus:` for `{ ... }.play`), or capture
-//    the bus before deferring. `send` does not run the setup at all: there the
-//    pair keeps the value of the last `eval`.
+//    eval. A `.play`/`.playN` deferred from a Routine, a Task, `Tdef(...).play`
+//    or a pattern (Pbind, Pdef, Pbindef, ...) carries the bus of the eval that
+//    started it (10_Sc3ThreadBus.sc snapshots the thread and the
+//    EventStreamPlayer routines; every event resolves its default `out` through
+//    `defaultBus`), so it keeps its instance bus even if another `sc3~` is
+//    evaluated in between. A bare function handed to `clock.sched`/`defer` is
+//    NOT covered: pass `out:`/`outs:` (or `outbus:` for `{ ... }.play`), or
+//    capture the bus before deferring. `send` does not run the setup at all:
+//    there the pair keeps the value of the last `eval`.
 //  * INSIDE a pushed ProxySpace the `~sc3out` of USER code is a JITLib variable
 //    again: `LazyEnvir:at` creates a NodeProxy and `NodeProxy.asControlInput`
 //    (BusPlug.sc:92) answers with its OWN `busArg`, so `Out.ar(~sc3out, sig)`
@@ -49,8 +54,9 @@
 //    the bus before the `push`. Fixed neither here nor by overriding
 //    `LazyEnvir:at`, which was rejected: it would reserve the two keys inside
 //    EVERY ProxySpace and change stock JITLib for everyone.
-//  * A literal `Out.ar(0, ...)` inside a SynthDef and the `out` of a Pbind cannot
-//    be redirected: use `~sc3out`.
+//  * A literal `Out.ar(0, ...)` inside a SynthDef cannot be redirected: give the
+//    SynthDef an `out` argument (the one a Pbind event fills with its `\out`, or
+//    drive it from `~sc3out`).
 //
 // Note that a bare `~sc3out` inside a pushed ProxySpace still goes through
 // LazyEnvir (it is a different environment), so there the JITLib way is the right
@@ -69,6 +75,33 @@
 	playN { |outs, amps, ins, vol, fadeTime, group, addAction|
 		outs = outs ?? { SC3ThreadBus.defaultBus };
 		^super.playN(outs, amps, ins, vol, fadeTime, group, addAction)
+	}
+}
+
+// `(note: 0).play` is `Event:play` (Common/Collections/Event.sc), the path every
+// Pbind/Pdef event takes too: `out: 0` is NOT the event's own value, it is
+// inherited from `serverEvent` in `Event.default.parentEvents`, so in a 2nd
+// instance the events wrote into the 1st one's bus block (audible, no error,
+// wrong object). Same default here: when the event has no `\out` of its own it
+// takes `SC3ThreadBus.defaultBus` (`keys` lists only the event's own keys, so an
+// explicit `\out, 0` still wins over the default). Resolved per event, which is
+// what makes a running Pbind/Pdef keep the bus it was played with. Body mirrored
+// from `Event:play` (Event.sc:69) because a class extension cannot reach the
+// method it replaces through `super`; keep in sync if the pinned SuperCollider
+// ever changes it.
++ Event {
+	play {
+		var bus;
+		if (parent.isNil) {
+			parent = defaultParentEvent;
+		};
+		if (this.keys.includes(\out).not) {
+			bus = SC3ThreadBus.defaultBus;
+			if (bus.notNil) { this.put(\out, bus) };
+		};
+		this.use {
+			this[\play].value;
+		};
 	}
 }
 

@@ -9,9 +9,10 @@
 //   eval B (instance buses 0/1) runs afterwards and overwrites ~sc3out;
 //   when the Routine wakes up it must STILL see bus 2, not the global 0.
 // The snapshot is taken SYNCHRONOUSLY at `.play` time (Routine:play /
-// PauseStream:refresh / Task:refresh run during the eval), so the registry can be
-// checked without waiting for the clock. The end-to-end deferred run (real
-// TempoClock, audio on the buses) lives in multi_test.cpp, test 7e.
+// PauseStream:refresh / Task:refresh / EventStreamPlayer:*new run during the
+// eval), so the registry can be checked without waiting for the clock. The
+// end-to-end deferred run (real TempoClock, audio on the buses) lives in
+// multi_test.cpp, tests 7e and 7f.
 //
 // The class library is the fixture `../build/cl/SCClassLibrary` (stock +
 // SCMaxCompat, symlinked from build/SCClassLibrary); the Makefile refreshes the
@@ -245,6 +246,112 @@ topEnvironment.put(\sc3out, 0);
 		      "Tdef(...).fork snapshots its Routine with bus 5: " + out);
 		check(out.find("FORKBUS=5") != std::string::npos,
 		      "the forked Tdef body resolves to bus 5 after the overwrite: " + out);
+	}
+
+	// 10) Event:play defaults \out from the bus (Pbind / raw event). Stock events
+	//     inherit \out: 0 from serverEvent in Event.default.parentEvents, so in a
+	//     2nd instance the events wrote into the 1st one's bus block. The default
+	//     is applied only when the event has no \out of its own (Event:keys lists
+	//     the event's own keys only: an explicit \out, 0 wins, and without ~sc3out
+	//     nothing is put). A custom event type records ~out with no server involved.
+	{
+		std::string code = kClearRegistry;
+		code += R"SC3(
+Event.addEventType(\sc3probe, { |server| ("PROBEOUT-" ++ ~id ++ "=" ++ ~out).postln });
+topEnvironment.put(\sc3out, 2); topEnvironment.put(\sc3n, 2);
+~e1 = Pbind(\degree, 0, \dur, 1, \type, \sc3probe, \id, \E1).asStream.next(Event.default.copy); ~e1.play;
+~e2 = Pbind(\degree, 0, \dur, 1, \type, \sc3probe, \id, \E2, \out, 0).asStream.next(Event.default.copy); ~e2.play;
+~e3 = Pbind(\degree, 0, \dur, 1, \type, \sc3probe, \id, \E3, \out, 7).asStream.next(Event.default.copy); ~e3.play;
+topEnvironment.put(\sc3out, nil);
+~e4 = Pbind(\degree, 0, \dur, 1, \type, \sc3probe, \id, \E4).asStream.next(Event.default.copy); ~e4.play;
+("OWN4=" ++ ~e4.keys.includes(\out)).postln;
+)SC3";
+		const std::string out = run(client, code);
+		check(out.find("PROBEOUT-E1=2") != std::string::npos,
+		      "Event:play defaults out to the instance bus 2: " + out);
+		check(out.find("PROBEOUT-E2=0") != std::string::npos,
+		      "an explicit \\out, 0 in the event wins over the bus: " + out);
+		check(out.find("PROBEOUT-E3=7") != std::string::npos,
+		      "an explicit \\out, 7 in the event wins over the bus: " + out);
+		check(out.find("PROBEOUT-E4=0") != std::string::npos,
+		      "without ~sc3out the stock default (out 0) stays: " + out);
+		check(out.find("OWN4=false") != std::string::npos,
+		      "no ~sc3out: the event is not given an own \\out: " + out);
+	}
+
+	// 11) Pbind: Pbind(...).play goes through Pattern:play -> EventStreamPlayer,
+	//     which runs the pattern body in its originalStream Routine and Event:play
+	//     in its routine. EventStreamPlayer:*new snapshots both at construction
+	//     time (synchronous with the eval); after another eval overwrites ~sc3out,
+	//     the body and the event still resolve to bus 2. Driven with a far-future
+	//     quant (no clock pump here): the snapshot and the registry lookups are
+	//     synchronous, and routine.next(0) runs prNext in the player's routine
+	//     thread, exactly the deferred context.
+	{
+		std::string code = kClearRegistry;
+		code += R"SC3(
+topEnvironment.put(\sc3out, 2); topEnvironment.put(\sc3n, 2);
+~pb = Pbind(\degree, 0, \dur, 1, \type, \sc3probe, \id, \PB,
+	\x, Pfunc({ ("BODYBUS=" ++ SC3ThreadBus.bus.asString).postln;
+		~innerR = Routine { ("INNERR=" ++ SC3ThreadBus.bus.asString).postln; }.play; 0 })
+).play(nil, nil, 100000);
+topEnvironment.put(\sc3out, 0);
+("PB-ROUTINE=" ++ SC3ThreadBus.registry.at(~pb.routine)).postln;
+("PB-STREAM=" ++ SC3ThreadBus.registry.at(~pb.originalStream)).postln;
+~pb.routine.next(0);
+("INNER-CARRIES=" ++ SC3ThreadBus.registry.at(~innerR)).postln;
+~innerR.value;
+~pb.stop;
+)SC3";
+		const std::string out = run(client, code);
+		check(out.find("PB-ROUTINE=2") != std::string::npos,
+		      "Pbind(...).play snapshots the EventStreamPlayer routine with bus 2: " + out);
+		check(out.find("PB-STREAM=2") != std::string::npos,
+		      "Pbind(...).play snapshots the pattern stream Routine with bus 2: " + out);
+		check(out.find("BODYBUS=2") != std::string::npos,
+		      "the Pbind body resolves to bus 2 after the ~sc3out overwrite: " + out);
+		check(out.find("PROBEOUT-PB=2") != std::string::npos,
+		      "the Pbind event gets out = 2 after the ~sc3out overwrite: " + out);
+		check(out.find("INNER-CARRIES=2") != std::string::npos,
+		      "a Routine played from inside the Pbind body inherits 2: " + out);
+		check(out.find("INNERR=2") != std::string::npos,
+		      "the nested Routine resolves to bus 2: " + out);
+	}
+
+	// 12) Pdef (EventPatternProxy, also Pbindef): its play builds the
+	//     EventStreamPlayer directly (not through Pattern:play), so it depends on
+	//     the same EventStreamPlayer:*new hook. Same race: bus 5 at .play time,
+	//     overwritten to 0 before the event runs.
+	{
+		std::string code = kClearRegistry;
+		code += R"SC3(
+topEnvironment.put(\sc3out, 5); topEnvironment.put(\sc3n, 2);
+Pdef(\sc3pdef, Pbind(\degree, 0, \dur, 1, \type, \sc3probe, \id, \PD)).play(nil, nil, 100000);
+topEnvironment.put(\sc3out, 0);
+("PDEF-ROUTINE=" ++ SC3ThreadBus.registry.at(Pdef(\sc3pdef).player.routine)).postln;
+("PDEF-STREAM=" ++ SC3ThreadBus.registry.at(Pdef(\sc3pdef).player.originalStream)).postln;
+Pdef(\sc3pdef).player.routine.next(0);
+Pdef(\sc3pdef).stop; Pdef(\sc3pdef).clear;
+)SC3";
+		const std::string out = run(client, code);
+		check(out.find("PDEF-ROUTINE=5") != std::string::npos,
+		      "Pdef(...).play snapshots the EventStreamPlayer routine with bus 5: " + out);
+		check(out.find("PDEF-STREAM=5") != std::string::npos,
+		      "Pdef(...).play snapshots its stream Routine with bus 5: " + out);
+		check(out.find("PROBEOUT-PD=5") != std::string::npos,
+		      "a Pdef event gets out = 5 after the ~sc3out overwrite: " + out);
+	}
+
+	// 13) *snapshot only accepts a Thread: a non-Thread stream (a plain Stream
+	//     wrapped by a PauseStream, e.g.) is skipped instead of polluting the
+	//     registry (prune reads state, which only a Thread has).
+	{
+		const std::string out = run(client, R"SC3(
+topEnvironment.put(\sc3out, 2);
+("GUARD=" ++ SC3ThreadBus.snapshot(1).asString).postln;
+)SC3");
+		check(out.find("GUARD=nil") != std::string::npos,
+		      "snapshot of a non-Thread returns nil and stores nothing: " + out);
 	}
 
 	client.shutdownLibrary();

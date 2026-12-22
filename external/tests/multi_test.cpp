@@ -436,6 +436,124 @@ y.free; y = { SinOsc.ar(300, 0, 0.2) }.play;
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
 
+	// --- 7f. Pbind / Pdef default \out and deferral (SCMaxCompat module) ---------
+	// Stock events inherit \out: 0 from serverEvent (Event.default.parentEvents), so
+	// a bare Pbind in a 2nd instance wrote into the 1st one's bus block. Event:play
+	// now defaults \out from SC3ThreadBus.defaultBus, and EventStreamPlayer:*new
+	// snapshots the player's two Routines so a running pattern keeps the bus of the
+	// eval that started it (Pdef builds the EventStreamPlayer directly, Pbind goes
+	// through Pattern:play). End to end: real TempoClock, real audio on the buses.
+	{
+		const std::string setupA =
+		    "topEnvironment.put(\\sc3out, 2); topEnvironment.put(\\sc3n, 2);";
+		const std::string setupB =
+		    "topEnvironment.put(\\sc3out, 0); topEnvironment.put(\\sc3n, 2);";
+		eng.eval("SynthDef(\\mpb, { arg out = 0, freq = 440, amp = 0.2, gate = 1; "
+		         "var env = EnvGen.kr(Env.asr(0.01, 1, 0.05), gate, doneAction: 2); "
+		         "Out.ar(out, SinOsc.ar(freq, 0, amp) * env) }).add;");
+		// Wait for the SynthDesc: without it the event uses the default msgFunc,
+		// which neither sends gate nor releases the notes.
+		bool descOk = false;
+		for (int i = 0; i < 100 && !descOk; ++i) {
+			const std::string out = evalWait(
+			    eng, "(SynthDescLib.global.at(\\mpb).notNil).postln; \"SC3DS\".postln;",
+			    "SC3DS", 500);
+			descOk = out.find("true") != std::string::npos;
+			if (!descOk)
+				std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		}
+		check(descOk, "the \\mpb SynthDesc reached SynthDescLib");
+		// The clock fires the first event a bit after .play (the player's start
+		// closure + server latency), so poll the bus instead of a fixed sleep.
+		auto pullRms = [&](long bus) {
+			std::vector<double> v(512, 0.0);
+			Sc3AudioCursor c;
+			double *o[1] = {v.data()};
+			eng.resetCursor(c);
+			eng.pull(c, bus, 1, o, 512);
+			return rms(v);
+		};
+		auto waitSound = [&](long bus, double thr, int timeoutMs) {
+			double last = 0.0;
+			const auto t0 = std::chrono::steady_clock::now();
+			while (std::chrono::duration_cast<std::chrono::milliseconds>(
+			           std::chrono::steady_clock::now() - t0)
+			           .count() < timeoutMs) {
+				last = pullRms(bus);
+				if (last > thr)
+					return last;
+				std::this_thread::sleep_for(std::chrono::milliseconds(30));
+			}
+			return last;
+		};
+		auto waitSilence = [&](long bus, double thr, int timeoutMs) {
+			double last = 1.0;
+			int quiet = 0;
+			const auto t0 = std::chrono::steady_clock::now();
+			while (std::chrono::duration_cast<std::chrono::milliseconds>(
+			           std::chrono::steady_clock::now() - t0)
+			           .count() < timeoutMs) {
+				last = pullRms(bus);
+				if (last < thr) {
+					if (++quiet >= 8)
+						return last;
+				} else {
+					quiet = 0;
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(30));
+			}
+			return last;
+		};
+		auto playOnA = [&](const std::string &code, const std::string &marker) {
+			const std::string out = evalWaitSetup(eng, setupA, code, marker);
+			check(out.find(marker) != std::string::npos, "the pattern started: " + out);
+			// the other instance is evaluated right after: ~sc3out becomes 0 while
+			// the pattern keeps running
+			eng.evalWithSetup(setupB, "\"SC3B\".postln;");
+		};
+		// bare Pbind: default out = instance bus 2, bus 0 silent.
+		playOnA("~pb = Pbind(\\instrument, \\mpb, \\freq, 300, \\dur, 0.05, "
+		        "\\legato, 2).play(quant: 0); \"SC3PBOK\".postln;",
+		        "SC3PBOK");
+		const double s2 = waitSound(2, 0.02, 3000);
+		const double z0 = waitSilence(0, 0.001, 1500);
+		check(s2 > 0.02, "a bare Pbind lands on its instance bus 2 (RMS " + std::to_string(s2) + ")");
+		check(z0 < 0.001,
+		      "the bare Pbind does not land on the last eval's bus 0 (RMS " +
+		          std::to_string(z0) + ")");
+		eng.eval("~pb.stop; ~pb = nil;");
+		check(waitSilence(2, 0.001, 3000) < 0.001,
+		      "stopping the bare Pbind silences bus 2");
+
+		// Pdef (EventPatternProxy): builds the EventStreamPlayer directly.
+		playOnA("Pdef(\\mpdef, Pbind(\\instrument, \\mpb, \\freq, 300, \\dur, 0.05, "
+		        "\\legato, 2)).play(quant: 0); \"SC3PDOK\".postln;",
+		        "SC3PDOK");
+		const double q2 = waitSound(2, 0.02, 3000);
+		const double q0 = waitSilence(0, 0.001, 1500);
+		check(q2 > 0.02, "a Pdef(...).play lands on its instance bus 2 (RMS " + std::to_string(q2) + ")");
+		check(q0 < 0.001,
+		      "the Pdef does not land on the last eval's bus 0 (RMS " +
+		          std::to_string(q0) + ")");
+		eng.eval("Pdef(\\mpdef).stop; Pdef(\\mpdef).clear;");
+		check(waitSilence(2, 0.001, 3000) < 0.001, "stopping the Pdef silences bus 2");
+
+		// explicit \out in the Pbind wins over the instance bus.
+		playOnA("~pbx = Pbind(\\instrument, \\mpb, \\freq, 300, \\dur, 0.05, "
+		        "\\legato, 2, \\out, 0).play(quant: 0); \"SC3PXOK\".postln;",
+		        "SC3PXOK");
+		const double r0 = waitSound(0, 0.02, 3000);
+		const double r2 = waitSilence(2, 0.001, 1500);
+		check(r0 > 0.02,
+		      "an explicit Pbind out: 0 wins over ~sc3out (bus 0 sounds: RMS " +
+		          std::to_string(r0) + ")");
+		check(r2 < 0.001,
+		      "the explicit out: 0 keeps the instance bus 2 silent (RMS " +
+		          std::to_string(r2) + ")");
+		eng.eval("~pbx.stop; ~pbx = nil;");
+		check(waitSilence(0, 0.001, 3000) < 0.001, "stopping the explicit-out Pbind silences bus 0");
+	}
+
 	// --- 7b. a pushed ProxySpace does not break the routing ----------
 	// `ProxySpace.push` leaves currentEnvironment as a LazyEnvir, and reading a
 	// MISSING key there CREATES a NodeProxy for it (LazyEnvir:at). The bus used to
