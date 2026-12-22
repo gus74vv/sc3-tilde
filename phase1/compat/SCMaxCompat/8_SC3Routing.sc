@@ -33,10 +33,13 @@
 // Limits (documented in the help and in the README):
 //
 //  * `~sc3out` lives in the topEnvironment, so it is valid for the synchronous
-//    eval. A `.play`/`.playN` deferred from a Routine/clock sees the last evaluated
-//    bus: pass `out:`/`outs:` (or `outbus:` for `{ ... }.play`), or capture the bus
-//    before deferring. `send` does not run the setup at all: there the pair keeps
-//    the value of the last `eval`.
+//    eval. A `.play`/`.playN` deferred from a Routine, a Task or `Tdef(...).play`
+//    carries the bus of the eval that started it (10_Sc3ThreadBus.sc), so
+//    `SC3ThreadBus.defaultBus` resolves to that bus and not to the last one. A
+//    bare function handed to `clock.sched`/`defer` and `Pattern:play` are NOT
+//    covered: pass `out:`/`outs:` (or `outbus:` for `{ ... }.play`), or capture
+//    the bus before deferring. `send` does not run the setup at all: there the
+//    pair keeps the value of the last `eval`.
 //  * INSIDE a pushed ProxySpace the `~sc3out` of USER code is a JITLib variable
 //    again: `LazyEnvir:at` creates a NodeProxy and `NodeProxy.asControlInput`
 //    (BusPlug.sc:92) answers with its OWN `busArg`, so `Out.ar(~sc3out, sig)`
@@ -55,7 +58,7 @@
 
 + NodeProxy {
 	play { |out, numChannels, group, multi = false, vol, fadeTime, addAction|
-		out = out ?? { SC3ThreadBus.bus ?? { topEnvironment.at(\sc3out) } };
+		out = out ?? { SC3ThreadBus.defaultBus };
 		^super.play(out, numChannels, group, multi, vol, fadeTime, addAction)
 	}
 
@@ -64,7 +67,7 @@
 	// instance would play into the 1st instance's block. Same default here; an
 	// explicit `outs` (channel reordering) is untouched.
 	playN { |outs, amps, ins, vol, fadeTime, group, addAction|
-		outs = outs ?? { SC3ThreadBus.bus ?? { topEnvironment.at(\sc3out) } };
+		outs = outs ?? { SC3ThreadBus.defaultBus };
 		^super.playN(outs, amps, ins, vol, fadeTime, group, addAction)
 	}
 }
@@ -81,7 +84,7 @@
 + Function {
 	play { |target, outbus, fadeTime = 0.02, addAction = \addToHead, args|
 		var def, synth, server, synthMsg;
-		outbus = outbus ?? { SC3ThreadBus.bus ?? { topEnvironment.at(\sc3out) } } ? 0;
+		outbus = outbus ?? { SC3ThreadBus.defaultBus } ? 0;
 		target = target.asTarget;
 		server = target.server;
 		if (server.serverRunning.not) {

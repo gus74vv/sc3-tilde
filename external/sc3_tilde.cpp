@@ -765,10 +765,11 @@ static void sc3_send(t_sc3 *x, t_symbol *s, long argc, t_atom *argv)
      Ndef(...).play              — .play takes ~sc3out (SCMaxCompat module)
      { ... }.play                — same default for Function:play (outbus)
    Note: it is sclang's topEnvironment, so it holds for the synchronous eval. A
-   `.play` deferred from a Routine snapshots ~sc3out when `.play` is called
-   (SCMaxCompat/9_Sc3ThreadBus.sc), so it keeps THIS instance's bus even if another
-   object is evaluated in between; a Task or a bare clock.sched/defer does not go
-   through that path and still sees the last evaluated value (pass the bus there).
+   `.play` deferred from a Routine, a Task or `Tdef(...).play` snapshots ~sc3out when
+   `.play` is called (SCMaxCompat/10_Sc3ThreadBus.sc), so it keeps THIS instance's
+   bus even if another object is evaluated in between; a bare clock.sched/defer
+   does not go through that path and still sees the last evaluated value (pass the
+   bus there).
     the setup writes to `topEnvironment` explicitly instead of `~sc3out = …`.
    The `~x = v` sugar assigns into `currentEnvironment`, which SURVIVES between
    evals: after `ProxySpace.push(s.boot)` in one eval, the setup of the NEXT one
