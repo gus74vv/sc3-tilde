@@ -55,7 +55,7 @@ $(SANLINK): $(SNDFILE)
 	@mkdir -p $(dir $@)
 	ln -sf ../../../Frameworks/$(SNDFILE_NAME) $@
 
-.PHONY: all test gate sc_code_bundle coexist sc_code_test stress engine_test multi_test reopen_test idle_cost input_test loop_test fail_test evalcheck selfcontained_test payload compat clean bundle sndfile refs
+.PHONY: all test gate sc_code_bundle coexist sc_code_test stress engine_test multi_test reopen_test idle_cost input_test loop_test fail_test evalcheck selfcontained_test payload compat clean bundle sndfile refs threadbus_logic_test
 
 all: $(BIN)
 
@@ -175,6 +175,16 @@ sc_code_bundle:
 # sc_code S0: tokens and regions 1:1 with the SC IDE (port of the design notes).
 sc_code_test:
 	$(MAKE) --no-print-directory -C sc_code test
+
+# Per-instance bus for a deferred `.play` (SCMaxCompat/9_Sc3ThreadBus.sc): pure
+# sclang logic, NO server/World/Max. Simulates the race (eval A plays a Routine,
+# eval B overwrites ~sc3out) and checks the deferred resolution keeps A's bus.
+# Uses the phase1 TestClient (stock + SCMaxCompat, no user Quarks).
+threadbus_logic_test: tests/threadbus_logic_test.cpp
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) $(SC_CXX_INCLUDES) $(EXTRA_CXXFLAGS) \
+	    -I../phase1 tests/threadbus_logic_test.cpp -o build/threadbus_logic_test $(SC_LIBS) $(EXTRA_LDFLAGS)
+	./build/threadbus_logic_test
 
 # 3.5: multi-instance — two cursors on the same World, per-bus isolation, distinct
 # windows, silence of untouched buses and underruns.

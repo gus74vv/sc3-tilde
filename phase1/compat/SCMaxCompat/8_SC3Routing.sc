@@ -55,7 +55,7 @@
 
 + NodeProxy {
 	play { |out, numChannels, group, multi = false, vol, fadeTime, addAction|
-		out = out ?? { topEnvironment.at(\sc3out) };
+		out = out ?? { SC3ThreadBus.bus ?? { topEnvironment.at(\sc3out) } };
 		^super.play(out, numChannels, group, multi, vol, fadeTime, addAction)
 	}
 
@@ -64,7 +64,7 @@
 	// instance would play into the 1st instance's block. Same default here; an
 	// explicit `outs` (channel reordering) is untouched.
 	playN { |outs, amps, ins, vol, fadeTime, group, addAction|
-		outs = outs ?? { topEnvironment.at(\sc3out) };
+		outs = outs ?? { SC3ThreadBus.bus ?? { topEnvironment.at(\sc3out) } };
 		^super.playN(outs, amps, ins, vol, fadeTime, group, addAction)
 	}
 }
@@ -81,7 +81,7 @@
 + Function {
 	play { |target, outbus, fadeTime = 0.02, addAction = \addToHead, args|
 		var def, synth, server, synthMsg;
-		outbus = outbus ?? { topEnvironment.at(\sc3out) } ? 0;
+		outbus = outbus ?? { SC3ThreadBus.bus ?? { topEnvironment.at(\sc3out) } } ? 0;
 		target = target.asTarget;
 		server = target.server;
 		if (server.serverRunning.not) {
