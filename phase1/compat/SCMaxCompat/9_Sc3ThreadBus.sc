@@ -26,12 +26,17 @@
 // accessor, so the bus cannot live on the Thread itself. A dictionary keyed by
 // object identity is the only place a per-Routine value can go.
 //
-// Scope: only `Stream:play` is hooked, which covers `Routine`, `Task` and
-// `FuncStream` (they inherit it) — the cases the external documents. A bare
-// function scheduled with `clock.sched`/`defer` does NOT pass through a Thread
-// and would need a separate snapshot/restore patch on Clock; it is left alone
-// (documented in the README). Patterns play through `Pattern:play`
-// (asEventStreamPlayer), a different path, and are untouched.
+// Scope: the hook sits on `+ Routine { play }` (a mirror of `Stream:play`,
+// which `Routine : Thread : Stream` inherits), so it covers `Routine` and its
+// subclasses (e.g. `FuncStreamAsRoutine`) — the deferred case the external
+// documents. It does NOT cover `Task`/`PauseStream`: `Task : PauseStream :
+// Stream` is a separate branch whose `play` is `PauseStream:play` (it overrides
+// `Stream:play`) and which starts its internal Routine via `clock.sched`, never
+// through `Routine:play` — so no snapshot is taken. A bare function scheduled
+// with `clock.sched`/`defer` likewise bypasses `Routine:play` and would need a
+// separate snapshot/restore patch on `Clock`; both are left alone (documented
+// in the README) — pass an explicit `out:`/`outbus:` for those. Patterns play
+// through `Pattern:play` (asEventStreamPlayer), a different path, untouched.
 //
 // Leak bound: a stopped Routine gets no sclang callback (the VM primitive
 // `_RoutineStop` just marks the thread done), so entries are pruned lazily:
