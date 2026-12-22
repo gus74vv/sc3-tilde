@@ -55,7 +55,7 @@ $(SANLINK): $(SNDFILE)
 	@mkdir -p $(dir $@)
 	ln -sf ../../../Frameworks/$(SNDFILE_NAME) $@
 
-.PHONY: all test gate sc_code_bundle coexist sc_code_test stress engine_test multi_test reopen_test idle_cost input_test loop_test fail_test evalcheck selfcontained_test payload compat clean bundle sndfile refs
+.PHONY: all test gate sc_code_bundle coexist sc_code_test stress engine_test multi_test reopen_test idle_cost input_test loop_test fail_test evalcheck selfcontained_test payload compat clean bundle sndfile refs threadbus_logic_test
 
 all: $(BIN)
 
@@ -91,7 +91,11 @@ evalcheck: tests/eval_check.cpp Sc3Engine.cpp Sc3Engine.h Sc3LangClient.h $(SNDF
 # runs POST_BUILD: the test cannot pass on a payload that differs from the shipped
 # one. Payload lives in build/ (gitignored, 11 MB).
 PAYLOAD := build/payload
-$(PAYLOAD)/Contents/Resources/SCClassLibrary: scripts/stage_bundle.sh $(SNDFILE)
+# The compat module is part of the payload (stage_bundle.sh copies it inside):
+# rebuild the payload when any SCMaxCompat source changes, so selfcontained_test
+# never runs against a stale module (the fixture trap again).
+COMPAT_SC := $(wildcard ../phase1/compat/SCMaxCompat/*.sc)
+$(PAYLOAD)/Contents/Resources/SCClassLibrary: scripts/stage_bundle.sh $(SNDFILE) $(COMPAT_SC)
 	@mkdir -p $(PAYLOAD)/Contents/MacOS
 	SC_APP="$(SC_APP)" sh scripts/stage_bundle.sh $(PAYLOAD) $(SC3_ARCH)
 
@@ -140,7 +144,7 @@ compat:
 coexist: engine_test
 	python3 tests/coexist_check.py ./build/engine_test
 
-test: sc_code_test engine_test multi_test reopen_test input_test fail_test selfcontained_test
+test: sc_code_test engine_test multi_test reopen_test input_test fail_test selfcontained_test threadbus_logic_test
 	./build/engine_test
 	SC3_SR=44100 ./build/engine_test
 	./build/multi_test
@@ -175,6 +179,26 @@ sc_code_bundle:
 # sc_code S0: tokens and regions 1:1 with the SC IDE (port of the design notes).
 sc_code_test:
 	$(MAKE) --no-print-directory -C sc_code test
+
+# Per-instance bus for a deferred `.play` (SCMaxCompat/10_Sc3ThreadBus.sc): pure
+# sclang logic, NO server/World/Max. Simulates the race (eval A plays a Routine,
+# eval B overwrites ~sc3out) and checks the deferred resolution keeps A's bus.
+# Uses the phase1 TestClient, whose class library is the fixture
+# ../build/cl/SCClassLibrary (stock + SCMaxCompat, built here with
+# `make -C phase1 compat` when missing, and symlinked at build/SCClassLibrary).
+# The module copy is refreshed here so the test can never run against a stale
+# SCMaxCompat.
+CLFIXTURE := ../build/cl/SCClassLibrary
+$(CLFIXTURE):
+	$(MAKE) --no-print-directory -C ../phase1 compat
+
+threadbus_logic_test: tests/threadbus_logic_test.cpp $(CLFIXTURE)
+	@mkdir -p build
+	@rm -rf "$(CLFIXTURE)/SCMaxCompat" && cp -R ../phase1/compat/SCMaxCompat "$(CLFIXTURE)/SCMaxCompat"
+	@ln -sfn "$$(cd $(CLFIXTURE) && pwd)" build/SCClassLibrary
+	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) $(SC_CXX_INCLUDES) $(EXTRA_CXXFLAGS) \
+	    -I../phase1 tests/threadbus_logic_test.cpp -o build/threadbus_logic_test $(SC_LIBS) $(EXTRA_LDFLAGS)
+	./build/threadbus_logic_test
 
 # 3.5: multi-instance — two cursors on the same World, per-bus isolation, distinct
 # windows, silence of untouched buses and underruns.

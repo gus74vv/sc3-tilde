@@ -1843,7 +1843,7 @@
                                     ],
                                     "sc_code_caret": 0,
                                     "sc_code_scroll": 0,
-                                    "sc_code_text": "(\nSynthDef(\\blip, { |out = 0, freq = 440, amp = 0.15|\n    var env = EnvGen.kr(Env.perc(0.01, 0.3), doneAction: 2);\n    Out.ar(out, SinOsc.ar(freq, 0, amp * env) ! 2);\n}).add;\n)\n\n// A pattern plays from a clock: give it the bus explicitly.\n(\nPdef(\\loop, Pbind(\n    \\instrument, \\blip,\n    \\out, ~sc3out,\n    \\degree, Pseq([0, 2, 4, 7, 4, 2], inf),\n    \\dur, 0.2\n)).play;\n)\n\nx = { SinOsc.ar(110 ! 2, 0, 0.05) }.play;  // a drone\n",
+                                    "sc_code_text": "(\nSynthDef(\\blip, { |out = 0, freq = 440, amp = 0.15|\n    var env = EnvGen.kr(Env.perc(0.01, 0.3), doneAction: 2);\n    Out.ar(out, SinOsc.ar(freq, 0, amp * env) ! 2);\n}).add;\n)\n\n// The pattern's events take the bus of this instance by default.\n(\nPdef(\\loop, Pbind(\n    \\instrument, \\blip,\n    \\degree, Pseq([0, 2, 4, 7, 4, 2], inf),\n    \\dur, 0.2\n)).play;\n)\n\nx = { SinOsc.ar(110 ! 2, 0, 0.05) }.play;  // a drone\n",
                                     "snippets": ""
                                 }
                             },

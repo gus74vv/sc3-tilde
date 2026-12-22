@@ -160,8 +160,9 @@ booting (send it `open`, which is instant, or just evaluate from it). An instanc
 not attached is silent, even when another one is running.
 
 The code evaluated in the object gets `~sc3out` (its base bus) and `~sc3n` (its channel
-count) injected in the top environment, so a bare `Ndef(...).play` or `{ ... }.play` lands
-on the right bus by default (an explicit `out:` / `outbus:` still wins).
+count) injected in the top environment, so a bare `Ndef(...).play`, `{ ... }.play` or
+pattern (`Pbind`, `Pdef` / `Pbindef`) lands on the right bus by default (an explicit
+`out:` / `outbus:` / `\out` still wins).
 
 ### Inlets and outlets
 
@@ -357,8 +358,17 @@ message) and try `snip.1` … `snip.4`.
   `topEnvironment`. Inside a space use
   `~out.play`, `topEnvironment.at(\sc3out)`, or capture the bus before the `push`
   (`b = ~sc3out; p = ProxySpace.push(s.boot); … Out.ar(b, sig)`). A `.play` deferred
-  from a `Routine` or a clock needs its bus explicitly (`out:` for an `Ndef`, `outbus:`
-  for `{ ... }.play`), captured when the code is evaluated: the bus belongs to the eval.
+  from a `Routine`, a `Task`, `Tdef(...).play` or a pattern (`Pbind`, `Pdef`,
+  `Pbindef`) carries the bus of the eval that started it (the module snapshots
+  `~sc3out` when `.play` is called, and a `.play` started inside a thread that
+  already carries a bus inherits it), so it keeps sounding on the right instance even
+  if another `sc3~` is evaluated in between. `Tdef(...).fork` is covered too (it
+  plays a `Routine`). A bare function handed to `clock.sched`/`defer` does not go
+  through that path: give it the bus explicitly (`out:` for an `Ndef`, `outbus:`
+  for `{ ... }.play`).
+* **A SynthDef that hardcodes `Out.ar(0, …)` with no bus argument stays on bus 0.**
+  Give it an `out` (or initial-rate `i_out`) argument: a pattern event fills it with
+  its `\out` (which defaults to `~sc3out`), or drive it from `~sc3out`.
 * `Buffer:setn` takes pairs: `setn(0, [ … ])`.
 * The user's `startup.scd` runs **twice** when the SC IDE is also open (one sclang per
   app). Harmless, but it explains duplicated posts.
