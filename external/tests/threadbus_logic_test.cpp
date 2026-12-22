@@ -135,6 +135,46 @@ SC3ThreadBus.registry.size.postln;
 		      "the registry size stays within the 512 limit: " + sizeOut);
 	}
 
+	// 6) Scope boundary, empirically (the Tdef question). The snapshot hook is
+	//    on `+ Routine { play }`. `Routine{...}.play` snapshots the bus into the
+	//    registry; `Tdef(...).play` and `Task({...}).play` route through
+	//    `PauseStream:play` (TaskProxy:play -> playOnce -> PauseStream.play, which
+	//    launches via clock.schedAbs at Stream.sc:355), never through
+	//    `Routine:play` -- so they take NO snapshot. With no registry entry the
+	//    deferred body's SC3ThreadBus.bus is nil and 8_SC3Routing falls back to
+	//    the global ~sc3out. (Headless has no clock pump, so the body is not run
+	//    here; the decisive synchronous fact is that .play leaves the registry
+	//    untouched.) The registry is emptied first: test 5 left it at the 512
+	//    cap, where a fresh snapshot would prune and skew the counts.
+	{
+		const std::string out = run(client, R"SC3(
+("TDEF-AVAIL=" ++ Tdef.notNil.asString).postln;
+SC3ThreadBus.registry.keys.as(Array).do({ |k| SC3ThreadBus.registry.removeAt(k) });
+topEnvironment.put(\sc3out, 2);
+~r = Routine { 1 }.play;
+("ROUTINE-SIZE=" ++ SC3ThreadBus.registry.size).postln;
+("ROUTINE-CARRIES=" ++ SC3ThreadBus.registry.at(~r)).postln;
+Tdef(\scopeTest, { 1 }).play;
+("TDEF-SIZE=" ++ SC3ThreadBus.registry.size).postln;
+Task({ 1 }).play;
+("TASK-SIZE=" ++ SC3ThreadBus.registry.size).postln;
+~unsnap = Routine { ("UNSNAP-BUS=" ++ SC3ThreadBus.bus.asString).postln; };
+~unsnap.value;
+)SC3");
+		check(out.find("TDEF-AVAIL=true") != std::string::npos,
+		      "JITLib Tdef is available in the headless boot: " + out);
+		check(out.find("ROUTINE-SIZE=1") != std::string::npos,
+		      "Routine.play snapshots: the registry grows to 1: " + out);
+		check(out.find("ROUTINE-CARRIES=2") != std::string::npos,
+		      "the Routine snapshot carries bus 2: " + out);
+		check(out.find("TDEF-SIZE=1") != std::string::npos,
+		      "Tdef.play takes NO snapshot (registry stays 1) -> uncovered: " + out);
+		check(out.find("TASK-SIZE=1") != std::string::npos,
+		      "Task.play takes NO snapshot (registry stays 1) -> uncovered: " + out);
+		check(out.find("UNSNAP-BUS=nil") != std::string::npos,
+		      "a thread with no registry entry resolves to nil (-> ~sc3out fallback): " + out);
+	}
+
 	client.shutdownLibrary();
 	client.shutdownRuntime();
 	std::printf(gAllOk ? "== threadbus_logic_test: OK ==\n"
