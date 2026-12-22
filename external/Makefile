@@ -184,14 +184,18 @@ sc_code_test:
 # sclang logic, NO server/World/Max. Simulates the race (eval A plays a Routine,
 # eval B overwrites ~sc3out) and checks the deferred resolution keeps A's bus.
 # Uses the phase1 TestClient, whose class library is the fixture
-# ../build/cl/SCClassLibrary (stock + SCMaxCompat, built by `make -C phase1 compat`
-# and symlinked at build/SCClassLibrary). The module copy is refreshed here so
-# the test can never run against a stale SCMaxCompat.
+# ../build/cl/SCClassLibrary (stock + SCMaxCompat, built here with
+# `make -C phase1 compat` when missing, and symlinked at build/SCClassLibrary).
+# The module copy is refreshed here so the test can never run against a stale
+# SCMaxCompat.
 CLFIXTURE := ../build/cl/SCClassLibrary
-threadbus_logic_test: tests/threadbus_logic_test.cpp
+$(CLFIXTURE):
+	$(MAKE) --no-print-directory -C ../phase1 compat
+
+threadbus_logic_test: tests/threadbus_logic_test.cpp $(CLFIXTURE)
 	@mkdir -p build
-	@test -d "$(CLFIXTURE)" || { echo "ERROR: missing $(CLFIXTURE); run: make -C phase1 compat" >&2; exit 1; }
 	@rm -rf "$(CLFIXTURE)/SCMaxCompat" && cp -R ../phase1/compat/SCMaxCompat "$(CLFIXTURE)/SCMaxCompat"
+	@ln -sfn "$$(cd $(CLFIXTURE) && pwd)" build/SCClassLibrary
 	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) $(SC_CXX_INCLUDES) $(EXTRA_CXXFLAGS) \
 	    -I../phase1 tests/threadbus_logic_test.cpp -o build/threadbus_logic_test $(SC_LIBS) $(EXTRA_LDFLAGS)
 	./build/threadbus_logic_test
