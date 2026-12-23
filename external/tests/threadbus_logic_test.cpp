@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // threadbus_logic_test.cpp — logic gate of the per-instance bus for a deferred
-// `.play` (SCMaxCompat/10_Sc3ThreadBus.sc). NO server, NO World, NO Max: it only
-// exercises the sclang side (the registry, the `.play` snapshots and the
-// resolution order of 8_SC3Routing.sc).
+// `.play` (SCMaxCompat/SystemOverwrites/10_Sc3ThreadBus.sc). NO server, NO World,
+// NO Max: it only exercises the sclang side (the registry, the `.play` snapshots
+// and the resolution order of SystemOverwrites/8_SC3Routing.sc).
 //
 // The race the fix targets (reproduced 22-dic with two `[sc3~]` objects):
 //   eval A (instance buses 2/3) creates a Routine and plays it;

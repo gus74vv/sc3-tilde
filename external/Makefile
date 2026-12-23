@@ -94,7 +94,7 @@ PAYLOAD := build/payload
 # The compat module is part of the payload (stage_bundle.sh copies it inside):
 # rebuild the payload when any SCMaxCompat source changes, so selfcontained_test
 # never runs against a stale module (the fixture trap again).
-COMPAT_SC := $(wildcard ../phase1/compat/SCMaxCompat/*.sc)
+COMPAT_SC := $(wildcard ../phase1/compat/SCMaxCompat/*.sc ../phase1/compat/SCMaxCompat/*/*.sc)
 $(PAYLOAD)/Contents/Resources/SCClassLibrary: scripts/stage_bundle.sh $(SNDFILE) $(COMPAT_SC)
 	@mkdir -p $(PAYLOAD)/Contents/MacOS
 	SC_APP="$(SC_APP)" sh scripts/stage_bundle.sh $(PAYLOAD) $(SC3_ARCH)
