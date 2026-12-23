@@ -48,7 +48,8 @@
 #include "SC_InterfaceTable.h" // fDoneAction (plugins call through it)
 #include "SC_Node.h"            // Node, Node_Delete, NodeCalcFunc
 #include "SC_Prototypes.h"      // World_GetNode, Node_Delete, Graph_Calc
-#include "SC_Unit.h"            // Unit (mParent)
+#include "SC_Unit.h"            // Unit (mParent, mDone)
+#include "SC_UnitDef.h"         // UnitDef::mUnitDefName (the "EnvGen" name check of repairRevived)
 
 // World API outside the public headers: C++ (mangled) linkage, same as in
 // the world test. Do not declare inside extern "C".
@@ -88,6 +89,7 @@ namespace {
 struct RevivedNode {
 	Node *node;
 	int32 id;
+	Unit *unit; // the unit that ended the graph from its constructor
 };
 
 constexpr int kReviveCap = 8; // >8 nodes ending in the same block: not a use case
@@ -109,6 +111,7 @@ void sc3DoneAction(int action, Unit *unit)
 	if (gReviveCount < kReviveCap) {
 		gRevive[gReviveCount].node = n;
 		gRevive[gReviveCount].id = n->mID;
+		gRevive[gReviveCount].unit = unit;
 		++gReviveCount;
 	}
 }
@@ -123,8 +126,25 @@ void repairRevived(World *w)
 		Node *n = gRevive[i].node;
 		if (World_GetNode(w, gRevive[i].id) != n)
 			continue;
-		if (!n->mIsGroup && n->mCalcFunc == (NodeCalcFunc)&Graph_Calc)
-			n->mCalcFunc = (NodeCalcFunc)&Node_Delete;
+		if (n->mIsGroup || n->mCalcFunc != (NodeCalcFunc)&Graph_Calc)
+			continue;
+		// NOT every node that ends in the constructors is a leak: a `t_*` control
+		// (TrigControl) keeps its value out of the wire until the first Graph_Calc
+		// (TrigControl_Ctor only clears the output; Control_Ctor writes it), so an
+		// EnvGen gated by `t_gate` sees gate 0 while the constructors run, ends the
+		// envelope there (doneAction 2) and RESTARTS it in that same block when the
+		// trigger rises: the node is alive and plays, it just had one doneAction
+		// too early. The core's overwrite is what keeps it (stock scsynth plays it),
+		// so the repair only deletes nodes whose EnvGen stayed done — that is the
+		// real leak (`Synth(\def, [\gate, 0])`, PmonoArtic with a short legato).
+		// EnvGen sets Unit::mDone when the envelope ends and clears it on the
+		// restart in check_gate (LFUGens.cpp); the name check keeps units that
+		// never maintain mDone out of this rule.
+		Unit *u = gRevive[i].unit;
+		if (u && u->mUnitDef && !u->mDone &&
+		    !std::strcmp((const char *)u->mUnitDef->mUnitDefName, "EnvGen"))
+			continue;
+		n->mCalcFunc = (NodeCalcFunc)&Node_Delete;
 	}
 	gReviveCount = 0;
 }

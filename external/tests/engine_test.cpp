@@ -554,6 +554,50 @@ int main(int argc, char **argv)
 		          std::to_string(after) + ", floor " + std::to_string(floor) + ")");
 	}
 
+	// --- a trigger control (`t_gate`) + EnvGen + doneAction sounds ----------------
+	// The other side of the repair above: `TrigControl_Ctor` does NOT write its
+	// value into the wire (only clears it; `Control_Ctor` writes it), so an EnvGen
+	// gated by `t_gate` sees 0 while the constructors run, ends the envelope there
+	// (doneAction 2) and restarts it in the same block when the trigger rises. Stock
+	// scsynth keeps the node alive and it plays; deleting it in `repairRevived`
+	// (the leak fix) made it silent with no error: the `\default` SynthDef that the
+	// common `startup.scd` defines is exactly this shape, so every
+	// `Pbind(...).play` printed an EventStreamPlayer and produced no audio.
+	{
+		eng.evalSilent("CmdPeriod.run;");
+		for (int i = 0; i < 60; ++i)
+			pumpBlocks(1, 4);
+		const long floor = eng.numUnits();
+		eng.evalSilent("SynthDef(\\tgate38, {|out=0, t_gate=1| "
+		               "var env = EnvGen.kr(Env.perc(0.01, 0.4), t_gate, doneAction: 2); "
+		               "Out.ar(out, SinOsc.ar(440) * env * 0.5) }).add;");
+		for (int i = 0; i < 25; ++i)
+			pumpBlocks(1, 4);
+		eng.evalSilent("Synth(\\tgate38);");
+		double trigRms = 0.0;
+		for (int i = 0; i < 60; ++i) { // 60 blocks = 80 ms of audio (env is 0.41 s)
+			pumpBlocks(1, 2);
+			double sum = 0.0;
+			for (int s = 0; s < bufLength; ++s)
+				sum += (double)outL[(size_t)s] * outL[(size_t)s];
+			trigRms = std::max(trigRms, std::sqrt(sum / (double)bufLength));
+		}
+		check(trigRms > 0.01,
+		      std::string("a `t_gate` + EnvGen + doneAction node sounds (rms ") +
+		          std::to_string(trigRms) + ")");
+		// and it still ends by itself when the envelope is over (no leak). The audio
+		// clock here runs slower than the wall clock (one block per pump), so give it
+		// enough blocks: 0.41 s = ~310 blocks at 48 kHz.
+		long after = eng.numUnits();
+		for (int i = 0; i < 500 && after != floor; ++i) {
+			pumpBlocks(1, 2);
+			after = eng.numUnits();
+		}
+		check(after == floor,
+		      std::string("...and it is freed at the end of the envelope (units=") +
+		          std::to_string(after) + ", floor " + std::to_string(floor) + ")");
+	}
+
 	// --- cierre limpio ---------------------------------------------------------
 	pumpBlocks(4, 2);
 	std::string post = eng.takePost();
