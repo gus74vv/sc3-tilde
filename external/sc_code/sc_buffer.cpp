@@ -630,11 +630,9 @@ bool Buffer::reindent_range(int firstLine, int lastLine, const std::vector<std::
 		firstLine = 0;
 	if (lastLine < firstLine || lastLine >= line_count())
 		return false;
-	struct Edit {
-		int ls, ws;
-		std::string indent;
-	};
-	std::vector<Edit> edits;
+	/* First pass, read-only: does any line actually change? No change ⇒ no
+	 * undo step. */
+	bool any = false;
 	for (int line = firstLine; line <= lastLine; ++line) {
 		const size_t idx = (size_t)(line - firstLine);
 		if (idx >= indents.size())
@@ -646,22 +644,39 @@ bool Buffer::reindent_range(int firstLine, int lastLine, const std::vector<std::
 			++ws;
 		if (ws == le)
 			continue; /* blank line: no trailing whitespace */
-		if (mText.compare((size_t)ls, (size_t)(ws - ls), indents[idx]) == 0)
-			continue;
-		edits.push_back(Edit{ls, ws, indents[idx]});
+		if (mText.compare((size_t)ls, (size_t)(ws - ls), indents[idx]) != 0) {
+			any = true;
+			break;
+		}
 	}
-	if (edits.empty())
+	if (!any)
 		return false;
 	note_edit(RunNone); /* the whole range = one undo step */
-	for (auto it = edits.rbegin(); it != edits.rend(); ++it) { /* bottom-up: earlier line starts stay valid */
-		const int delta = (int)it->indent.size() - (it->ws - it->ls);
-		mText.replace((size_t)it->ls, (size_t)(it->ws - it->ls), it->indent);
+	/* Top-down, recomputing the line start and the whitespace run right
+	 * before each edit (like the IDE's per-block `indent()`): a line's
+	 * offsets are never reused after an earlier line changed length. */
+	for (int line = firstLine; line <= lastLine; ++line) {
+		const size_t idx = (size_t)(line - firstLine);
+		if (idx >= indents.size())
+			break;
+		const int ls = line_start(line);
+		const int le = line_end(line);
+		int ws = ls;
+		while (ws < le && (mText[(size_t)ws] == ' ' || mText[(size_t)ws] == '\t'))
+			++ws;
+		if (ws == le)
+			continue;
+		if (mText.compare((size_t)ls, (size_t)(ws - ls), indents[idx]) == 0)
+			continue;
+		const int delta = (int)indents[idx].size() - (ws - ls);
+		mText.replace((size_t)ls, (size_t)(ws - ls), indents[idx]);
+		invalidate_lines(); /* the next line's start moved by delta */
 		auto adjust = [&](int pos) {
-			if (pos <= it->ls)
+			if (pos <= ls)
 				return pos;
-			if (pos < it->ws) {
+			if (pos < ws) {
 				const int p = pos + delta;
-				return p < it->ls ? it->ls : p;
+				return p < ls ? ls : p;
 			}
 			return pos + delta;
 		};
@@ -679,29 +694,32 @@ bool Buffer::outdent_range(int firstLine, int lastLine, int tabwidth) {
 		firstLine = 0;
 	if (lastLine < firstLine || lastLine >= line_count())
 		return false;
-	struct Edit {
-		int ls, n;
-	};
-	std::vector<Edit> edits;
+	bool any = false;
+	for (int line = firstLine; line <= lastLine; ++line) {
+		const int ls = line_start(line);
+		if (ls < length() && mText[(size_t)ls] == ' ') {
+			any = true;
+			break;
+		}
+	}
+	if (!any)
+		return false;
+	note_edit(RunNone);
 	for (int line = firstLine; line <= lastLine; ++line) {
 		const int ls = line_start(line);
 		int n = 0;
 		while (n < tabwidth && ls + n < length() && mText[(size_t)(ls + n)] == ' ')
 			++n;
-		if (n > 0)
-			edits.push_back(Edit{ls, n});
-	}
-	if (edits.empty())
-		return false;
-	note_edit(RunNone);
-	for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
-		mText.erase((size_t)it->ls, (size_t)it->n);
+		if (n == 0)
+			continue;
+		mText.erase((size_t)ls, (size_t)n);
+		invalidate_lines();
 		auto adjust = [&](int pos) {
-			if (pos <= it->ls)
+			if (pos <= ls)
 				return pos;
-			if (pos < it->ls + it->n)
-				return it->ls;
-			return pos - it->n;
+			if (pos < ls + n)
+				return ls;
+			return pos - n;
 		};
 		mCaret = adjust(mCaret);
 		mAnchor = adjust(mAnchor);

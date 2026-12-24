@@ -683,6 +683,32 @@ int main(int argc, char **argv) {
 		check_bool("outdent_range: nothing left at level 0", e.outdent_range(2, 2, 4), false);
 	}
 
+	/* --- 17) regression: the reported Pdef paste (uniform +3 offset) ------- */
+	{
+		const std::string src =
+			"   Pdef(\\prueba, Pbind(\n"
+			"       \\instrument, \\default,\n"
+			"       \\degree, Pseq([0, 2, 4, 7, 4, 2], inf),\n"
+			"       \\dur, 0.25,\n"
+			"       \\amp, 0.2\n"
+			"   )).play;";
+		const std::vector<std::string> want = {"", "    ", "    ", "    ", "    ", ""};
+		Buffer a(src);
+		a.set_selection(0, a.length());
+		check_bool("regression: reindent_range", a.reindent_range(0, 5, want), true);
+		check_str("regression: no content lost", a.text(),
+			"Pdef(\\prueba, Pbind(\n    \\instrument, \\default,\n    \\degree, Pseq([0, 2, 4, 7, 4, 2], inf),\n"
+			"    \\dur, 0.25,\n    \\amp, 0.2\n)).play;");
+		check_int("regression: selection end", a.selection_end(), (int)a.text().size());
+		/* Second Tab: already correct, no-op. */
+		check_bool("regression: second Tab no-op", a.reindent_range(0, 5, want), false);
+		/* Selection starting at the first non-space char. */
+		Buffer b(src);
+		b.set_selection(3, b.length());
+		check_bool("regression: selection at 'P'", b.reindent_range(0, 5, want), true);
+		check_str("regression: 'Pdef' intact", b.text().substr(0, 4), "Pdef");
+	}
+
 	/* --- revision: contract of the caches that depend on the document (S5c) -- */
 	{
 		Buffer b("(abc)");
