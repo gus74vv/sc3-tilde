@@ -2268,8 +2268,12 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 
 	/* The edit (if any) can touch lines from here on: the highlight cache is
 	 * invalidated at the end, with the minimum between this line and the final
-	 * caret line. */
-	const int line_before = buf.line_of_offset(buf.caret());
+	 * caret line. With a selection the edit can reach lines ABOVE the caret
+	 * (Tab reindenting the range, paste over a selection), so the first line
+	 * that can be touched is the one of `selection_start`, not the caret's:
+	 * invalidating from the caret line alone leaves stale token columns above
+	 * and paint draws the text shifted. */
+	const int line_before = buf.line_of_offset(buf.has_selection() ? buf.selection_start() : buf.caret());
 	/* Only for autowrite: any edit changes the text length. */
 	const int len_before = buf.length();
 
