@@ -645,6 +645,44 @@ int main(int argc, char **argv) {
 		check_str("reindent_line: only line 1", e.text(), "  uno\ndos");
 	}
 
+	/* --- 16) reindent_range / outdent_range (Tab with a selection) -------- */
+	{
+		Buffer a("Ndef(\\x, {\n        1\n      })");
+		a.set_selection(0, a.length());
+		const int before = a.undo_depth();
+		check_bool("reindent_range: changed", a.reindent_range(0, 2, {"", "    ", ""}), true);
+		check_str("reindent_range: text", a.text(), "Ndef(\\x, {\n    1\n})");
+		check_int("reindent_range: one undo step", a.undo_depth(), before + 1);
+		check_int("reindent_range: selection start preserved", a.selection_start(), 0);
+		check_int("reindent_range: selection end remapped", a.selection_end(), (int)a.text().size());
+		a.undo();
+		check_str("reindent_range: undo restores", a.text(), "Ndef(\\x, {\n        1\n      })");
+
+		/* Already correct = no-op, no undo step. */
+		Buffer b("a\n    b");
+		check_bool("reindent_range: no-op", b.reindent_range(0, 1, {"", "    "}), false);
+		check_int("reindent_range: no-op undo", b.undo_depth(), 0);
+
+		/* Blank lines keep no trailing whitespace; caret inside a line moves. */
+		Buffer c("Ndef(\\x, {\n\n1\n}");
+		c.set_selection(0, c.length());
+		c.reindent_range(0, 3, {"", "    ", "    ", ""});
+		check_str("reindent_range: blank line untouched", c.text(), "Ndef(\\x, {\n\n    1\n}");
+
+		Buffer d("      foo\nbar");
+		d.set_caret(8); /* inside "foo" */
+		d.reindent_range(0, 0, {"  "});
+		check_state("reindent_range: caret remapped", d, "  foo\nbar", 4, 4);
+
+		Buffer e("        uno\n    dos\ntres");
+		e.set_selection(0, e.length());
+		check_bool("outdent_range: changed", e.outdent_range(0, 2, 4), true);
+		check_str("outdent_range: text", e.text(), "    uno\ndos\ntres");
+		check_int("outdent_range: one undo step", e.undo_depth(), 1);
+		check_int("outdent_range: selection preserved", e.selection_end(), (int)e.text().size());
+		check_bool("outdent_range: nothing left at level 0", e.outdent_range(2, 2, 4), false);
+	}
+
 	/* --- revision: contract of the caches that depend on the document (S5c) -- */
 	{
 		Buffer b("(abc)");

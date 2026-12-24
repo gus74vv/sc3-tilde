@@ -625,6 +625,91 @@ bool Buffer::reindent_line(int line, const std::string &indent) {
 	return true;
 }
 
+bool Buffer::reindent_range(int firstLine, int lastLine, const std::vector<std::string> &indents) {
+	if (firstLine < 0)
+		firstLine = 0;
+	if (lastLine < firstLine || lastLine >= line_count())
+		return false;
+	struct Edit {
+		int ls, ws;
+		std::string indent;
+	};
+	std::vector<Edit> edits;
+	for (int line = firstLine; line <= lastLine; ++line) {
+		const size_t idx = (size_t)(line - firstLine);
+		if (idx >= indents.size())
+			break;
+		const int ls = line_start(line);
+		const int le = line_end(line);
+		int ws = ls;
+		while (ws < le && (mText[(size_t)ws] == ' ' || mText[(size_t)ws] == '\t'))
+			++ws;
+		if (ws == le)
+			continue; /* blank line: no trailing whitespace */
+		if (mText.compare((size_t)ls, (size_t)(ws - ls), indents[idx]) == 0)
+			continue;
+		edits.push_back(Edit{ls, ws, indents[idx]});
+	}
+	if (edits.empty())
+		return false;
+	note_edit(RunNone); /* the whole range = one undo step */
+	for (auto it = edits.rbegin(); it != edits.rend(); ++it) { /* bottom-up: earlier line starts stay valid */
+		const int delta = (int)it->indent.size() - (it->ws - it->ls);
+		mText.replace((size_t)it->ls, (size_t)(it->ws - it->ls), it->indent);
+		auto adjust = [&](int pos) {
+			if (pos <= it->ls)
+				return pos;
+			if (pos < it->ws) {
+				const int p = pos + delta;
+				return p < it->ls ? it->ls : p;
+			}
+			return pos + delta;
+		};
+		mCaret = adjust(mCaret);
+		mAnchor = adjust(mAnchor);
+	}
+	finish_edit();
+	return true;
+}
+
+bool Buffer::outdent_range(int firstLine, int lastLine, int tabwidth) {
+	if (tabwidth < 1)
+		tabwidth = 1;
+	if (firstLine < 0)
+		firstLine = 0;
+	if (lastLine < firstLine || lastLine >= line_count())
+		return false;
+	struct Edit {
+		int ls, n;
+	};
+	std::vector<Edit> edits;
+	for (int line = firstLine; line <= lastLine; ++line) {
+		const int ls = line_start(line);
+		int n = 0;
+		while (n < tabwidth && ls + n < length() && mText[(size_t)(ls + n)] == ' ')
+			++n;
+		if (n > 0)
+			edits.push_back(Edit{ls, n});
+	}
+	if (edits.empty())
+		return false;
+	note_edit(RunNone);
+	for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+		mText.erase((size_t)it->ls, (size_t)it->n);
+		auto adjust = [&](int pos) {
+			if (pos <= it->ls)
+				return pos;
+			if (pos < it->ls + it->n)
+				return it->ls;
+			return pos - it->n;
+		};
+		mCaret = adjust(mCaret);
+		mAnchor = adjust(mAnchor);
+	}
+	finish_edit();
+	return true;
+}
+
 bool Buffer::outdent(int tabwidth) {
 	if (tabwidth < 1)
 		tabwidth = 1;

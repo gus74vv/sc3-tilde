@@ -128,7 +128,16 @@ class Buffer {
 	 * burst (it does not spend an undo step of its own). The level is computed by
 	 * `sc_indent` from the object. */
 	bool reindent_line(int line, const std::string &indent);
+	/* Tab with a selection (IDE `indent()` over the range): replaces the leading
+	 * whitespace of lines `firstLine..lastLine` with `indents[i]` (parallel to the
+	 * lines). Whitespace-only lines are left alone. One undo step; caret/anchor
+	 * are remapped so the selection keeps covering the same content. The levels
+	 * are computed by `sc_indent` from the object (this stays lexer-free). */
+	bool reindent_range(int firstLine, int lastLine, const std::vector<std::string> &indents);
 	bool outdent(int tabwidth);    /* ⇧Tab: removes up to `tabwidth` spaces from the start */
+	/* ⇧Tab with a selection: outdents every line in `firstLine..lastLine` by up
+	 * to `tabwidth` spaces. One undo step, selection preserved. */
+	bool outdent_range(int firstLine, int lastLine, int tabwidth);
 
 	/* --- movimiento -------------------------------------------------------- */
 
