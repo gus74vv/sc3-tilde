@@ -342,7 +342,40 @@ Pdef(\sc3pdef).stop; Pdef(\sc3pdef).clear;
 		      "a Pdef event gets out = 5 after the ~sc3out overwrite: " + out);
 	}
 
-	// 13) *snapshot only accepts a Thread: a non-Thread stream (a plain Stream
+	// 13) The bus decision inside a Tdef loop across `wait` yields: a Tdef
+	//     played from the bare instance (bus 0) keeps resolving bus 0 for
+	//     every `Function:play` even after another instance overwrites
+	//     ~sc3out — the Prout Routine's registry entry is the one decision
+	//     point, and it survives rescheduling. (Reported from a multichannel
+	//     `a.play` loop: the multichannel part only affects envelope
+	//     duration, never the bus.) Stepped manually with .next, as in the
+	//     Pdef case above.
+	{
+		const std::string out = run(client, R"SC3(
+SC3ThreadBus.registry.keys.as(Array).do({ |k| SC3ThreadBus.registry.removeAt(k) });
+topEnvironment.put(\sc3out, 0); topEnvironment.put(\sc3n, 2);
+Tdef(\probeLoop, {
+	6.do {
+		("ITER-BUS=" ++ SC3ThreadBus.defaultBus.asString).postln;
+		0.25.wait;
+	}
+}).play;
+topEnvironment.put(\sc3out, 2);
+6.do { Tdef(\probeLoop).player.stream.next(0) };
+)SC3");
+		int zeros = 0, twos = 0;
+		size_t pos = 0;
+		while ((pos = out.find("ITER-BUS=", pos)) != std::string::npos) {
+			if (out[pos + 9] == '0') ++zeros;
+			if (out[pos + 9] == '2') ++twos;
+			++pos;
+		}
+		check(zeros == 6 && twos == 0,
+		      "all 6 Tdef-loop iterations resolve bus 0 after the ~sc3out "
+		      "overwrite: " + out);
+	}
+
+	// 14) *snapshot only accepts a Thread: a non-Thread stream (a plain Stream
 	//     wrapped by a PauseStream, e.g.) is skipped instead of polluting the
 	//     registry (prune reads state, which only a Thread has).
 	{

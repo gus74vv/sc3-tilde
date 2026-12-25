@@ -144,7 +144,7 @@ compat:
 coexist: engine_test
 	python3 tests/coexist_check.py ./build/engine_test
 
-test: sc_code_test engine_test multi_test reopen_test input_test fail_test selfcontained_test threadbus_logic_test
+test: sc_code_test engine_test multi_test reopen_test input_test fail_test selfcontained_test threadbus_logic_test tdef_bus_probe
 	./build/engine_test
 	SC3_SR=44100 ./build/engine_test
 	./build/multi_test
@@ -152,6 +152,7 @@ test: sc_code_test engine_test multi_test reopen_test input_test fail_test selfc
 	./build/input_test
 	./build/fail_test
 	./build/selfcontained_test
+	./build/tdef_bus_probe
 
 # Issue #1 item 6: the reference pages (docs/*.maxref.xml) are documentation, nothing
 # compiles them, so a message or an attribute renamed in the sources would leave the
@@ -206,6 +207,12 @@ multi_test: tests/multi_test.cpp Sc3Engine.cpp Sc3Engine.h Sc3LangClient.h $(SND
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) $(SC_CXX_INCLUDES) $(EXTRA_CXXFLAGS) \
 	    tests/multi_test.cpp Sc3Engine.cpp -o build/multi_test $(SC_LIBS) $(EXTRA_LDFLAGS)
+
+# Probe: graph shape of `a` for every ~size + real Tdef polled on buses 0-1 and 2-3.
+tdef_bus_probe: tests/tdef_bus_probe.cpp Sc3Engine.cpp Sc3Engine.h Sc3LangClient.h $(SNDFILE)
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) $(SC_CXX_INCLUDES) $(EXTRA_CXXFLAGS) \
+	    tests/tdef_bus_probe.cpp Sc3Engine.cpp -o build/tdef_bus_probe $(SC_LIBS) $(EXTRA_LDFLAGS)
 
 # close → open: the shared stream restarts but the instance cursor is stale. It has
 # to snap to the new stream instead of rendering a 128-block catch-up burst on every

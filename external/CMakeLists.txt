@@ -96,6 +96,9 @@ sc3_headless(input input_test)
 sc3_headless(fail fail_test)
 # issue #1 item 9: the packaged library + user Extensions/Quarks (D3). The target stages build/payload with the same script the bundle runs.
 sc3_headless(selfcontained selfcontained_test)
+# Splay with a lazy multichannel input leaks into the next instance's buses:
+# phase 1 pins the mechanism, phase 2 proves the pre-evaluated input does not.
+sc3_headless(tdef tdef_bus_probe)
 
 # The engine samples at the server rate; 44.1 kHz is the other path through the
 # buffer setup, so it is a case of its own.
