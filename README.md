@@ -369,6 +369,15 @@ message) and try `snip.1` … `snip.4`.
 * **A SynthDef that hardcodes `Out.ar(0, …)` with no bus argument stays on bus 0.**
   Give it an `out` (or initial-rate `i_out`) argument: a pattern event fills it with
   its `\out` (which defaults to `~sc3out`), or drive it from `~sc3out`.
+* **`Splay` with a lazy multichannel input expands past stereo.** `Splay.ar(osc * EnvGen.kr(env, …))`
+  where `osc`/`env` are multichannel builds a `2 * ~size`-channel graph, so `Out.ar(0, …)` writes
+  buses 0..2*~size-1 — a second `sc3~` instance (buses 2-3) hears it whenever `~size > 1`. Stock
+  SuperCollider behaviour, not a bus bug: `Splay` receives the un-evaluated `BinaryOpFunction` as
+  one multichannel UGen instead of an array of stereo pans. The same graph is built in the SC IDE —
+  only a stereo server reads buses 0-1, so the extra channels go nowhere observable. In `sc3~` each
+  instance owns a bus block, so buses 2-3 belong to the next instance and the leak is audible.
+  Pre-evaluate the input —
+  `Splay.ar((osc * EnvGen.kr(env, …)).value, …)` — and it stays stereo for every `~size`.
 * `Buffer:setn` takes pairs: `setn(0, [ … ])`.
 * The user's `startup.scd` runs **twice** when the SC IDE is also open (one sclang per
   app). Harmless, but it explains duplicated posts.
