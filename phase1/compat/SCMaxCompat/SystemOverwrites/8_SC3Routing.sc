@@ -20,6 +20,8 @@
 //   Pbind(\degree, 0, \dur, 0.2).play;          // ⇒ events with out = ~sc3out
 //   Pbind(\degree, 0, \out, 3).play;            // explicit \out wins
 //   (note: 0).play;                             // ⇒ event out = ~sc3out
+//   Synth(\grain, [\freq, 440]);               // ⇒ \out/\i_out = ~sc3out
+//   Synth(\grain, [\out, 0, \freq, 440]);     // explicit \out wins
 //
 // The bus is read from `topEnvironment` and NOT from `currentEnvironment`: inside a
 // `ProxySpace` (any `LazyEnvir`) reading a MISSING key CREATES a NodeProxy for it
@@ -55,8 +57,10 @@
 //    `LazyEnvir:at`, which was rejected: it would reserve the two keys inside
 //    EVERY ProxySpace and change stock JITLib for everyone.
 //  * A SynthDef that hardcodes `Out.ar(0, ...)` and takes no bus argument cannot be
-//    redirected: give it an `out` (or initial-rate `i_out`) argument, which a Pbind
-//    event fills with its `\out`, or drive it from `~sc3out`.
+//    redirected: a `Synth` with no `\out`/`\i_out` in its args gets the instance
+//    bus injected (see `+ Synth` below), but a graph that ignores its arguments
+//    still writes bus 0. Give it an `out` (or initial-rate `i_out`) argument, which
+//    a Pbind event fills with its `\out`, or drive it from `~sc3out`.
 //
 // Note that a bare `~sc3out` inside a pushed ProxySpace still goes through
 // LazyEnvir (it is a different environment), so there the JITLib way is the right
@@ -138,5 +142,125 @@
 			[\i_out, outbus, \out, outbus] ++ args, addAction);
 		def.doSend(server, synthMsg);
 		^synth
+	}
+}
+
+// `Synth(...)` is the path the `.play` fixes never touched: a SynthDef's
+// `|out = 0|` default is baked into the graph, and `Synth:*new` sends the
+// args verbatim, so a bare `Synth(\name, [\freq, ...])` inside a Routine
+// (which snapshots the bus for `.play`, but not for a direct Synth) wrote
+// into bus 0 — the first instance's buses, audible, no error. Same default
+// here: when the args carry neither `\out` nor `\i_out`, inject both from
+// `SC3ThreadBus.defaultBus` (the Routine's carried bus, else `~sc3out`, else
+// nil = stock). An explicit `\out, 0` still wins; a def with no bus argument
+// ignores the extra pairs, exactly as `Function:play` already does. The
+// class methods mirror stock (Node.sc, pinned 3.14.1) because a class
+// extension cannot reach the method it replaces through `super`; the
+// instance `*Msg` builders go through the same helper, so a bundled
+// `basicNew` + `newMsg` gets the default too. `Event:play` does not use
+// `Synth:*new` (it builds bundles from `SynthDesc:msgFunc`), so events keep
+// their own `\out` handling above.
++ Synth {
+	*sc3Args { |args|
+		var bus, hasBus = false;
+		bus = SC3ThreadBus.defaultBus;
+		if (bus.isNil) { ^args };
+		if (args.isNil) { ^[\i_out, bus, \out, bus] };
+		if (args.isArray.not or: { args.size.even.not }) { ^args };
+		args.do { |key, i| if (i % 2 == 0 and: { key == \out or: { key == \i_out } }) { hasBus = true } };
+		if (hasBus) { ^args };
+		^[\i_out, bus, \out, bus] ++ args
+	}
+
+	*new { arg defName, args, target, addAction=\addToHead;
+		var synth, server, addActionID;
+		target = target.asTarget;
+		server = target.server;
+		addActionID = addActions[addAction];
+		args = this.sc3Args(args);
+		synth = this.basicNew(defName, server);
+		synth.group = if(addActionID < 2) { target } { target.group };
+		server.sendMsg(9, //"s_new"
+			defName, synth.nodeID, addActionID, target.nodeID,
+			*(args.asOSCArgArray)
+		);
+		^synth
+	}
+
+	*newPaused { arg defName, args, target, addAction=\addToHead;
+		var synth, server, addActionID;
+		target = target.asTarget;
+		server = target.server;
+		addActionID = addActions[addAction];
+		args = this.sc3Args(args);
+		synth = this.basicNew(defName, server);
+		synth.group = if(addActionID < 2) { target } { target.group };
+		server.sendBundle(nil, [9, defName, synth.nodeID, addActionID, target.nodeID] ++
+			args.asOSCArgArray, [12, synth.nodeID, 0]); // "s_new" + "/n_run"
+		^synth
+	}
+
+	*replace { arg nodeToReplace, defName, args, sameID=false;
+		var synth, server, newNodeID;
+		args = this.sc3Args(args);
+		if(sameID) { newNodeID = nodeToReplace.nodeID };
+		server = nodeToReplace.server;
+		synth = this.basicNew(defName, server, newNodeID);
+		server.sendMsg(9, //"s_new"
+			defName,
+			synth.nodeID,
+			4, // addReplace
+			nodeToReplace.nodeID,
+			*(args.asOSCArgArray)
+		);
+		^synth
+	}
+
+	*grain { arg defName, args, target, addAction=\addToHead;
+		var server;
+		target = target.asTarget;
+		server = target.server;
+		args = this.sc3Args(args);
+		server.sendMsg(9, defName.asDefName, -1, addActions[addAction], target.nodeID,
+			*(args.asOSCArgArray)); //"/s_new"
+		^nil
+	}
+
+	newMsg { arg target, args, addAction = \addToHead;
+		var addActionID = addActions[addAction];
+		args = this.class.sc3Args(args);
+		target = target.asTarget;
+		group = if(addActionID < 2) { target } { target.group };
+		^[9, defName, nodeID, addActionID, target.nodeID] ++ args.asOSCArgArray //"/s_new"
+	}
+
+	addToHeadMsg { arg aGroup, args;
+		args = this.class.sc3Args(args);
+		group = (aGroup ? server.defaultGroup);
+		^[9, defName, nodeID, 0, group.nodeID] ++ args.asOSCArgArray	// "/s_new"
+	}
+
+	addToTailMsg { arg aGroup, args;
+		args = this.class.sc3Args(args);
+		group = (aGroup ? server.defaultGroup);
+		^[9, defName, nodeID, 1, group.nodeID] ++ args.asOSCArgArray	// "/s_new"
+	}
+
+	addAfterMsg { arg aNode, args;
+		args = this.class.sc3Args(args);
+		group = aNode.group;
+		^[9, defName, nodeID, 3, aNode.nodeID] ++ args.asOSCArgArray	// "/s_new"
+	}
+
+	addBeforeMsg { arg aNode, args;
+		args = this.class.sc3Args(args);
+		group = aNode.group;
+		^[9, defName, nodeID, 2, aNode.nodeID] ++ args.asOSCArgArray	// "/s_new"
+	}
+
+	addReplaceMsg { arg nodeToReplace, args;
+		args = this.class.sc3Args(args);
+		group = nodeToReplace.group;
+		^[9, defName, nodeID, 4, nodeToReplace.nodeID] ++ args.asOSCArgArray	// "/s_new"
 	}
 }

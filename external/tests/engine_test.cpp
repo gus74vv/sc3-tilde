@@ -568,6 +568,10 @@ int main(int argc, char **argv)
 		for (int i = 0; i < 60; ++i)
 			pumpBlocks(1, 4);
 		const long floor = eng.numUnits();
+		// An earlier test left ~sc3out = 7 in topEnvironment; a bare Synth
+		// now takes that bus (8_SC3Routing.sc, + Synth), and this test
+		// measures bus 0.
+		eng.evalSilent("topEnvironment.put(\\sc3out, 0);");
 		eng.evalSilent("SynthDef(\\tgate38, {|out=0, t_gate=1| "
 		               "var env = EnvGen.kr(Env.perc(0.01, 0.4), t_gate, doneAction: 2); "
 		               "Out.ar(out, SinOsc.ar(440) * env * 0.5) }).add;");

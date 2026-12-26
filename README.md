@@ -370,9 +370,11 @@ message) and try `snip.1` … `snip.4`.
   plays a `Routine`). A bare function handed to `clock.sched`/`defer` does not go
   through that path: give it the bus explicitly (`out:` for an `Ndef`, `outbus:`
   for `{ ... }.play`).
-* **A SynthDef that hardcodes `Out.ar(0, …)` with no bus argument stays on bus 0.**
-  Give it an `out` (or initial-rate `i_out`) argument: a pattern event fills it with
-  its `\out` (which defaults to `~sc3out`), or drive it from `~sc3out`.
+* **A bare `Synth(...)` with no `\out`/`\i_out` takes the instance bus** (the
+  carried bus inside a `Routine`/`Task`/`Tdef`, else `~sc3out`); an explicit
+  `\out` wins. Only a SynthDef that hardcodes `Out.ar(0, …)` and ignores its
+  arguments stays on bus 0: give it an `out` (or initial-rate `i_out`) argument,
+  which a pattern event fills with its `\out`, or drive it from `~sc3out`.
 * **`Splay` with a lazy multichannel input expands past stereo.** `Splay.ar(osc * EnvGen.kr(env, …))`
   where `osc`/`env` are multichannel builds a `2 * ~size`-channel graph, so `Out.ar(0, …)` writes
   buses 0..2*~size-1 — a second `sc3~` instance (buses 2-3) hears it whenever `~size > 1`. Stock

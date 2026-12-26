@@ -387,6 +387,46 @@ topEnvironment.put(\sc3out, 2);
 		      "snapshot of a non-Thread returns nil and stores nothing: " + out);
 	}
 
+	// 15) `Synth.sc3Args` (8_SC3Routing.sc, + Synth): a direct Synth with no
+	//     \out/\i_out gets the instance bus injected, an explicit one wins,
+	//     and a Routine's carried bus (not the last eval's ~sc3out) is used.
+	//     This is the overlapGrain shape: Routine { Synth(\def, [\freq, ...]) }
+	//     with no \out, which used to fall back to the SynthDef's out = 0.
+	{
+		const std::string out = run(client, R"SC3(
+SC3ThreadBus.registry.keys.as(Array).do({ |k| SC3ThreadBus.registry.removeAt(k) });
+topEnvironment.put(\sc3out, 2); topEnvironment.put(\sc3n, 2);
+("SYNTH-NIL=" ++ Synth.sc3Args(nil)).postln;
+("SYNTH-BARE=" ++ Synth.sc3Args([\freq, 440, \amp, 0.2])).postln;
+("SYNTH-EXPLICIT=" ++ Synth.sc3Args([\out, 0, \freq, 440])).postln;
+("SYNTH-I=" ++ Synth.sc3Args([\i_out, 5, \freq, 440])).postln;
+("SYNTH-ODD=" ++ Synth.sc3Args([\freq])).postln;
+~rs = Routine { ("SYNTH-DEFERRED=" ++ Synth.sc3Args([\freq, 440])).postln };
+SC3ThreadBus.snapshot(~rs);
+topEnvironment.put(\sc3out, 0);
+~rs.value;
+topEnvironment.put(\sc3out, nil);
+("SYNTH-NOCTX=" ++ Synth.sc3Args([\freq, 440])).postln;
+)SC3");
+		check(out.find("SYNTH-NIL=[i_out, 2, out, 2]") != std::string::npos,
+		      "Synth with no args gets \\i_out/\\out injected: " + out);
+		check(out.find("SYNTH-BARE=[i_out, 2, out, 2, freq, 440, amp, 0.2]") !=
+		          std::string::npos,
+		      "Synth without \\out gets the instance bus prepended: " + out);
+		check(out.find("SYNTH-EXPLICIT=[out, 0, freq, 440]") != std::string::npos,
+		      "an explicit \\out, 0 wins over ~sc3out: " + out);
+		check(out.find("SYNTH-I=[i_out, 5, freq, 440]") != std::string::npos,
+		      "an explicit \\i_out wins too: " + out);
+		check(out.find("SYNTH-ODD=[freq]") != std::string::npos,
+		      "a malformed (odd) args array is left untouched: " + out);
+		check(out.find("SYNTH-DEFERRED=[i_out, 2, out, 2, freq, 440]") !=
+		          std::string::npos,
+		      "a Synth inside a snapshotted Routine uses the carried bus 2, "
+		      "not the overwritten ~sc3out: " + out);
+		check(out.find("SYNTH-NOCTX=[freq, 440]") != std::string::npos,
+		      "without ~sc3out the args are stock (no injection): " + out);
+	}
+
 	client.shutdownLibrary();
 	client.shutdownRuntime();
 	std::printf(gAllOk ? "== threadbus_logic_test: OK ==\n"

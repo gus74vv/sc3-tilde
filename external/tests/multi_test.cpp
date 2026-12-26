@@ -554,6 +554,77 @@ y.free; y = { SinOsc.ar(300, 0, 0.2) }.play;
 		check(waitSilence(0, 0.001, 3000) < 0.001, "stopping the explicit-out Pbind silences bus 0");
 	}
 
+	// --- 7g. a direct Synth (no \out) inside a Routine takes the instance bus ---
+	// `Synth(\def, [...])` never went through a `.play`: the SynthDef's
+	// `|out = 0|` default sent it to bus 0 (the first instance) even in an
+	// eval on buses 2/3. `+ Synth` in 8_SC3Routing.sc now injects
+	// `\i_out`/`\out` from SC3ThreadBus.defaultBus when the args carry
+	// neither. End to end: a Routine started on bus 2 makes a bare Synth
+	// after eval B overwrites ~sc3out with 0; the sound must stay on 2.
+	{
+		const std::string setupA =
+		    "topEnvironment.put(\\sc3out, 2); topEnvironment.put(\\sc3n, 2);";
+		const std::string setupB =
+		    "topEnvironment.put(\\sc3out, 0); topEnvironment.put(\\sc3n, 2);";
+		eng.eval("SynthDef(\\mgrain, { arg out = 0, freq = 440, amp = 0.2; "
+		         "Out.ar(out, SinOsc.ar(freq, 0, amp) ! 2) }).add;");
+		for (int i = 0; i < 12; ++i)
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		auto pullRms = [&](long bus) {
+			std::vector<double> v(512, 0.0);
+			Sc3AudioCursor c;
+			double *o[1] = {v.data()};
+			eng.resetCursor(c);
+			eng.pull(c, bus, 1, o, 512);
+			return rms(v);
+		};
+		auto waitSound = [&](long bus, double thr, int timeoutMs) {
+			double last = 0.0;
+			const auto t0 = std::chrono::steady_clock::now();
+			while (std::chrono::duration_cast<std::chrono::milliseconds>(
+			           std::chrono::steady_clock::now() - t0)
+			           .count() < timeoutMs) {
+				last = pullRms(bus);
+				if (last > thr)
+					return last;
+				std::this_thread::sleep_for(std::chrono::milliseconds(30));
+			}
+			return last;
+		};
+		auto waitSilence = [&](long bus, double thr, int timeoutMs) {
+			double last = 1.0;
+			int quiet = 0;
+			const auto t0 = std::chrono::steady_clock::now();
+			while (std::chrono::duration_cast<std::chrono::milliseconds>(
+			           std::chrono::steady_clock::now() - t0)
+			           .count() < timeoutMs) {
+				last = pullRms(bus);
+				if (last < thr) {
+					if (++quiet >= 8)
+						return last;
+				} else {
+					quiet = 0;
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(30));
+			}
+			return last;
+		};
+		eng.evalWithSetup(setupA, "~sg = Routine({ 0.3.wait; "
+		                          "Synth(\\mgrain, [\\freq, 300]); \"SC3SGOK\".postln }).play;");
+		eng.evalWithSetup(setupB, "\"SC3B\".postln;");
+		const double s2 = waitSound(2, 0.02, 4000);
+		const double z0 = waitSilence(0, 0.001, 1500);
+		check(s2 > 0.02,
+		      "a bare Synth inside a Routine lands on its instance bus 2 (RMS " +
+		          std::to_string(s2) + ")");
+		check(z0 < 0.001,
+		      "the bare Synth does not land on the last eval's bus 0 (RMS " +
+		          std::to_string(z0) + ")");
+		eng.eval("~sg.stop; ~sg = nil; s.freeAll;");
+		check(waitSilence(2, 0.001, 3000) < 0.001,
+		      "freeAll silences the bare Synth on bus 2");
+	}
+
 	// --- 7b. a pushed ProxySpace does not break the routing ----------
 	// `ProxySpace.push` leaves currentEnvironment as a LazyEnvir, and reading a
 	// MISSING key there CREATES a NodeProxy for it (LazyEnvir:at). The bus used to

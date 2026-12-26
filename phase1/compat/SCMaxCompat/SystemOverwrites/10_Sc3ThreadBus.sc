@@ -74,9 +74,12 @@
 //
 // NOT covered, and documented in the README: a bare function handed to
 // `clock.sched`/`defer` (it runs in the clock's own thread, no snapshot). A
-// SynthDef that hardcodes `Out.ar(0, ...)` with no bus argument is a different
-// thing (not a deferral): give it an `out` (or `i_out`) argument, which a pattern
-// event fills with its `\out`.
+// direct `Synth` is not a deferral either, but `+ Synth` in 8_SC3Routing.sc
+// injects `\i_out`/`\out` from `*defaultBus` when the args carry neither, so
+// a bare `Synth` inside a snapshotted thread takes the carried bus. Only a
+// SynthDef that hardcodes `Out.ar(0, ...)` and ignores its arguments stays on
+// bus 0: give it an `out` (or `i_out`) argument, which a pattern event fills
+// with its `\out`.
 //
 // Leak bound: a stopped Routine gets no sclang callback (the VM primitive
 // `_RoutineStop` just marks the thread done), so entries are pruned lazily:
