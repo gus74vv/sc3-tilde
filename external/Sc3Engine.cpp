@@ -38,6 +38,10 @@
 
 #include "OSC_Packet.h"   // struct OSC_Packet (server/scsynth)
 #include "SC_Lib_Cintf.h" // deinitialize_library() (unloads the .scx on exit)
+
+// Seconds since the VM's high-resolution clock epoch (PyrSched.cpp). Used to
+// turn tickLocked's next-event time into a wait duration for the worker.
+extern double elapsedTime();
 #include "SC_Filesystem.hpp"
 #include "SC_LanguageConfig.hpp" // gLanguageConfig (include dir of the SCMaxCompat module)
 #include "SC_Version.hpp"        // SC_VersionString() del sclang compilado
@@ -517,6 +521,8 @@ inline int64_t oscTimetag(const char *data)
 
 constexpr size_t kMaxPending = 256;              // bundles futuros en vuelo
 constexpr size_t kMaxPendingBytes = 4 * 1024 * 1024;
+constexpr int kDrainOscMaxPackets = 32;           // drainOsc budget per audio block
+constexpr size_t kDrainOscMaxBytes = 64 * 1024;   // drainOsc budget per audio block, in bytes
 
 } // namespace
 
@@ -559,6 +565,27 @@ struct Sc3Engine::Impl {
 		bool print;
 	};
 	std::deque<Job> queue;
+	// Enqueue or drop (backpressure). Returns false when the queue is full:
+	// the new job is discarded and the drop is reported on `err`, so the
+	// caller does not notify the worker for a job that never landed.
+	bool enqueueJob(const std::string &code, const std::string &setup, bool print)
+	{
+		{
+			std::lock_guard<std::mutex> lk(mtx);
+			if (queue.size() >= (size_t)kMaxPendingEvals) {
+				droppedEvals.fetch_add(1);
+				std::lock_guard<std::mutex> lk2(outMtx);
+				err += "Sc3Engine: eval dropped: queue full (" +
+				       std::to_string(kMaxPendingEvals) +
+				       " pending); sclang is busy or stuck\n";
+				if (err.size() > kMaxTextBuffer)
+					err.erase(0, err.size() - kMaxTextBuffer);
+				return false;
+			}
+			queue.push_back({code, setup, print});
+		}
+		return true;
+	}
 	bool stop = false;
 	bool bootDone = false;
 	bool bootOk = false;
@@ -568,6 +595,9 @@ struct Sc3Engine::Impl {
 	// cannot mean "idle").
 	std::atomic<bool> evalRunning {false};
 	std::atomic<long long> evalStartMs {0};
+	std::atomic<long> droppedEvals {0}; // jobs refused by enqueueJob's cap
+	std::atomic<double> sampleRate {0.0}; // mirror of st.sampleRate (set once at boot)
+	std::atomic<int> port {0}; // mirror of st.port (set once the socket is bound)
 	// owners, not a counter. `open(x)` / `release(x)` are idempotent per
 	// owner, so the same `sc3~` cannot inflate the count (a plain ++/-- did: on the
 	// "failed boot → open again" path the count drifted, the last `close` did not
@@ -680,7 +710,14 @@ struct Sc3Engine::Impl {
 	{
 		if (sock < 0 || world.load() == nullptr)
 			return;
+		// Budget per audio block: a UDP flood must not stretch one block
+		// without bound (xruns). Whatever is left stays queued and drains on
+		// the next advanceLocked -> serviceOsc.
+		int packets = 0;
+		size_t bytes = 0;
 		for (;;) {
+			if (packets >= kDrainOscMaxPackets || bytes >= kDrainOscMaxBytes)
+				break;
 			char buf[65536];
 			struct sockaddr_in from {};
 			socklen_t fromLen = sizeof(from);
@@ -688,6 +725,8 @@ struct Sc3Engine::Impl {
 			                     reinterpret_cast<struct sockaddr *>(&from), &fromLen);
 			if (n <= 0)
 				break;
+			++packets;
+			bytes += (size_t)n;
 			if (verbose)
 				std::fprintf(stderr, "[osc] port=%d n=%d\n", (int)ntohs(from.sin_port), (int)n);
 			// Bundle = "#bundle\0" in the 8 bytes; it may be EMPTY (16 bytes: tag
@@ -1039,6 +1078,7 @@ struct Sc3Engine::Impl {
 				cfg.port = (int)ntohs(bound.sin_port);
 		}
 		st.port = cfg.port;
+		port.store(cfg.port);
 		::setenv("SC3_WORLD_PORT", std::to_string(cfg.port).c_str(), 1);
 		if (verbose)
 			std::fprintf(stderr, "[info] World UDP 127.0.0.1:%d (pedido %d)\n",
@@ -1307,6 +1347,7 @@ struct Sc3Engine::Impl {
 		}
 
 		st.sampleRate = sr;
+		sampleRate.store(sr);
 		st.bufLength = w->mBufLength;
 		st.worldBuses = w->mNumAudioBusChannels;
 		// 3.5: shared history for the audio cursors (buses 0..63).
@@ -1451,12 +1492,25 @@ struct Sc3Engine::Impl {
 		state.store(bootOk ? kBootReady : (cancel.load() ? kBootIdle : kBootFailed));
 		cv.notify_all();
 
+		// No blind 2 ms polling. `tick()` is AppClock.tick: it advances the
+		// scheduler (fork/Routine on AppClock) and its return value is the
+		// next scheduled event, in elapsedTime units. tickLocked exposes it,
+		// so the worker waits until the next event — but never longer than
+		// kTickCapMs: the tick also drains incoming OSC (server replies such
+		// as /synced and /status.reply reach sclang through it; sleeping until
+		// the next AppClock event stalls OSCdefs and node freeing). An early
+		// tick is harmless (advance only fires due items). cv.wait_for wakes
+		// on notify, so jobs and `stop` are never delayed by the wait.
+		std::chrono::milliseconds waitMs{0}; // first pass: tick immediately
 		for (;;) {
 			Job job;
 			bool has = false;
 			{
 				std::unique_lock<std::mutex> lk(mtx);
-				cv.wait_for(lk, std::chrono::milliseconds(2),
+				if (waitMs.count() < 0)
+					cv.wait(lk, [this] { return stop || !queue.empty(); });
+				else
+					cv.wait_for(lk, waitMs,
 				            [this] { return stop || !queue.empty(); });
 				if (!queue.empty()) {
 					job = std::move(queue.front());
@@ -1474,8 +1528,26 @@ struct Sc3Engine::Impl {
 				client->evaluate(job.code, job.print);
 				evalRunning.store(false); // only after it RETURNED
 			}
-			if (client)
-				client->tick();
+			if (client) {
+				double nextSecs = 0.0;
+				client->lock(); // tickLocked: caller must hold gLangMutex
+				bool haveNext = client->tickLocked(&nextSecs);
+				client->unlock();
+				client->flush();
+				constexpr long kTickCapMs = 20; // OSC-drain cadence (see above)
+				if (haveNext) {
+					double remMs = (nextSecs - elapsedTime()) * 1000.0;
+					if (remMs < 0.0)
+						remMs = 0.0;
+					if (remMs > (double)kTickCapMs)
+						remMs = (double)kTickCapMs;
+					waitMs = std::chrono::milliseconds((long)remMs);
+				} else {
+					waitMs = std::chrono::milliseconds(kTickCapMs);
+				}
+			} else {
+				waitMs = std::chrono::milliseconds(-1);
+			}
 			appendDrained();
 		}
 
@@ -1598,6 +1670,7 @@ void Sc3Engine::teardown()
 	s.pending.clear(); // bundles scheduled by a World that no longer exists
 	s.pendingBytes = 0;
 	s.units.store(0);
+	s.port.store(0);
 	s.bootMs.store(0);
 	s.lastAdvanceNs.store(0);
 	s.pumpedBlocks.store(0);
@@ -1693,16 +1766,35 @@ Sc3EngineStatus Sc3Engine::status() const
 	return st;
 }
 
+Sc3EngineStatusLight Sc3Engine::statusLight() const
+{
+	Impl &s = *m;
+	const int boot = s.state.load();
+	Sc3EngineStatusLight lt;
+	lt.ready = (boot == kBootReady);
+	lt.booting = (boot == kBootBooting);
+	lt.failed = (boot == kBootFailed);
+	lt.bootMs = s.bootMs.load();
+	lt.port = s.port.load();
+	lt.sampleRate = s.sampleRate.load();
+	lt.numUnits = s.units.load();
+	lt.busyMs = evalBusyMs();
+	lt.stuck = evalStuck();
+	return lt;
+}
+
+long Sc3Engine::droppedEvals() const
+{
+	return m->droppedEvals.load();
+}
+
 void Sc3Engine::eval(const std::string &code)
 {
 	Impl &s = *m;
 	if (code.empty())
 		return;
-	{
-		std::lock_guard<std::mutex> lk(s.mtx);
-		s.queue.push_back({code, std::string(), true});
-	}
-	s.cv.notify_all();
+	if (s.enqueueJob(code, std::string(), true))
+		s.cv.notify_all();
 }
 
 void Sc3Engine::evalSilent(const std::string &code)
@@ -1710,10 +1802,10 @@ void Sc3Engine::evalSilent(const std::string &code)
 	Impl &s = *m;
 	if (code.empty())
 		return;
-	{
-		std::lock_guard<std::mutex> lk(s.mtx);
-		s.queue.push_back({code, std::string(), false});
-	}
+	// Notify like eval(): the worker no longer polls, so without this a
+	// silent job (panic, freeAll) would wait for the next scheduled event.
+	if (s.enqueueJob(code, std::string(), false))
+		s.cv.notify_all();
 }
 
 void Sc3Engine::evalWithSetup(const std::string &setup, const std::string &code)
@@ -1721,11 +1813,8 @@ void Sc3Engine::evalWithSetup(const std::string &setup, const std::string &code)
 	Impl &s = *m;
 	if (code.empty())
 		return;
-	{
-		std::lock_guard<std::mutex> lk(s.mtx);
-		s.queue.push_back({code, setup, true});
-	}
-	s.cv.notify_all();
+	if (s.enqueueJob(code, setup, true))
+		s.cv.notify_all();
 }
 
 // Takes from `buf` up to maxChars (at a \n when possible) and returns that.
