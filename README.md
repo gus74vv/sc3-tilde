@@ -491,7 +491,7 @@ and text.
 
 ## See also
 
-* [**mx-code**](https://github.com/shakfu/mx-code) by Shakfu — a general editor library for Max language implementations, inspired by `sc_code`: one editor, specialized per language by an adapter, with tree-sitter syntax highlighting and REPL support. **Recommended** if you build language-specific editors for Max.
+* [**mx-code**](https://github.com/shakfu/mx-code) by Shakfu — a general editor library for Max language implementations, inspired by `sc_code`: one editor, specialized per language by an adapter, usually with tree-sitter syntax highlighting and optional REPL support. Adapters for ChucK (`ck_code`), Csound (`csnd_code`) and SAPF (`sapf_code`) already exist in `mx-code-adapters`.
 
 ## License
 
