@@ -195,6 +195,45 @@ LineIndent indent_for_line_at_offset(const std::string &text, int offset) {
 	return r;
 }
 
+std::vector<LineIndent> indent_levels_for_range(const std::string &text, int firstLine, int lastLine) {
+	std::vector<LineIndent> out;
+	if (firstLine < 0)
+		firstLine = 0;
+	if (lastLine < firstLine)
+		return out;
+	const DocumentTokens doc = lex_document(text);
+	if (firstLine >= (int)doc.lines.size())
+		return out;
+	if (lastLine >= (int)doc.lines.size())
+		lastLine = (int)doc.lines.size() - 1;
+	LevelState st;
+	for (int b = 0; b <= lastLine; ++b) {
+		const LineTokens &lt = doc.lines[(size_t)b];
+		/* Same level rule as indent_level_for_line, but on the accumulated state:
+		 * one pass over the document, not one per line. */
+		const bool startsWithCloser =
+			lt.tokenBegin < lt.tokenEnd && doc.tokens[(size_t)lt.tokenBegin].type == ClosingBracket;
+		const int before = (int)st.stack.size();
+		if (startsWithCloser) {
+			st.feed_line(lt, doc.tokens);
+			st.end_of_block();
+		}
+		if (b >= firstLine) {
+			LineIndent r;
+			r.level = lt.stateIn == InString ? 0 : (startsWithCloser ? (int)st.stack.size() : before);
+			r.apply = !lt.isInMultilineComment;
+			if (r.apply && text.compare((size_t)lt.start, (size_t)lt.length, "/*") == 0)
+				r.apply = false;
+			out.push_back(r);
+		}
+		if (!startsWithCloser) {
+			st.feed_line(lt, doc.tokens);
+			st.end_of_block();
+		}
+	}
+	return out;
+}
+
 std::string indent_string(int level, int indentWidth) {
 	if (level <= 0 || indentWidth <= 0)
 		return std::string();

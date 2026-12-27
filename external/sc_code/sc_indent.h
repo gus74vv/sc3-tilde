@@ -33,6 +33,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "sc_lexer.h"
 
@@ -75,6 +76,13 @@ struct LineIndent {
  * when deciding. If the line STARTS inside a string, it is applied but with level
  * 0. */
 LineIndent indent_for_line_at_offset(const std::string &text, int offset);
+
+/* Levels for a whole RANGE of existing lines, in one lexing pass (Tab with a
+ * selection: the IDE `indent()` over `startBlockNum..endBlockNum`). Entry `i`
+ * corresponds to line `firstLine + i`, with the same `apply` rules as
+ * `indent_for_line_at_offset`. Clamps to the document; empty if the range is
+ * out of bounds. */
+std::vector<LineIndent> indent_levels_for_range(const std::string &text, int firstLine, int lastLine);
 
 /* Indentation text: `level` × `indentWidth` spaces (the IDE with
  * `mSpaceIndent`, which is the default; we do not use tabs). */

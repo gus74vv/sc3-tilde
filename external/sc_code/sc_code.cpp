@@ -2268,8 +2268,12 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 
 	/* The edit (if any) can touch lines from here on: the highlight cache is
 	 * invalidated at the end, with the minimum between this line and the final
-	 * caret line. */
-	const int line_before = buf.line_of_offset(buf.caret());
+	 * caret line. With a selection the edit can reach lines ABOVE the caret
+	 * (Tab reindenting the range, paste over a selection), so the first line
+	 * that can be touched is the one of `selection_start`, not the caret's:
+	 * invalidating from the caret line alone leaves stale token columns above
+	 * and paint draws the text shifted. */
+	const int line_before = buf.line_of_offset(buf.has_selection() ? buf.selection_start() : buf.caret());
 	/* Only for autowrite: any edit changes the text length. */
 	const int len_before = buf.length();
 
@@ -2465,6 +2469,38 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 		}
 		if (x->readonly)
 			return 1;
+		/* With a selection, Tab reindents the whole range from the syntax
+		 * (IDE `indent()` over startBlock..endBlock, one undo step) and
+		 * ⇧Tab outdents it; it never replaces the selection with spaces.
+		 * A selection ending at column 0 does not pull in the next line. */
+		if (buf.has_selection()) {
+			const int first = buf.line_of_offset(buf.selection_start());
+			int end = buf.selection_end();
+			if (end > buf.selection_start() && buf.col_of_offset(end) == 0)
+				--end;
+			const int last = buf.line_of_offset(end);
+			if (shift) {
+				buf.outdent_range(first, last, (int)x->tabwidth);
+			} else {
+				const std::vector<sc_code::LineIndent> levels =
+					sc_code::indent_levels_for_range(buf.text(), first, last);
+				std::vector<std::string> indents;
+				for (size_t i = 0; i < levels.size(); ++i) {
+					if (levels[i].apply) {
+						indents.push_back(sc_code::indent_string(levels[i].level, (int)x->tabwidth));
+					} else {
+						/* apply == false: keep the line's current leading whitespace. */
+						const std::string lt = buf.line_text(first + (int)i);
+						size_t k = 0;
+						while (k < lt.size() && (lt[k] == ' ' || lt[k] == '\t'))
+							++k;
+						indents.push_back(lt.substr(0, k));
+					}
+				}
+				buf.reindent_range(first, last, indents);
+			}
+			break;
+		}
 		if (shift) {
 			buf.outdent((int)x->tabwidth);
 			break;

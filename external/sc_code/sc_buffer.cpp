@@ -625,6 +625,109 @@ bool Buffer::reindent_line(int line, const std::string &indent) {
 	return true;
 }
 
+bool Buffer::reindent_range(int firstLine, int lastLine, const std::vector<std::string> &indents) {
+	if (firstLine < 0)
+		firstLine = 0;
+	if (lastLine < firstLine || lastLine >= line_count())
+		return false;
+	/* First pass, read-only: does any line actually change? No change ⇒ no
+	 * undo step. */
+	bool any = false;
+	for (int line = firstLine; line <= lastLine; ++line) {
+		const size_t idx = (size_t)(line - firstLine);
+		if (idx >= indents.size())
+			break;
+		const int ls = line_start(line);
+		const int le = line_end(line);
+		int ws = ls;
+		while (ws < le && (mText[(size_t)ws] == ' ' || mText[(size_t)ws] == '\t'))
+			++ws;
+		if (ws == le)
+			continue; /* blank line: no trailing whitespace */
+		if (mText.compare((size_t)ls, (size_t)(ws - ls), indents[idx]) != 0) {
+			any = true;
+			break;
+		}
+	}
+	if (!any)
+		return false;
+	note_edit(RunNone); /* the whole range = one undo step */
+	/* Top-down, recomputing the line start and the whitespace run right
+	 * before each edit (like the IDE's per-block `indent()`): a line's
+	 * offsets are never reused after an earlier line changed length. */
+	for (int line = firstLine; line <= lastLine; ++line) {
+		const size_t idx = (size_t)(line - firstLine);
+		if (idx >= indents.size())
+			break;
+		const int ls = line_start(line);
+		const int le = line_end(line);
+		int ws = ls;
+		while (ws < le && (mText[(size_t)ws] == ' ' || mText[(size_t)ws] == '\t'))
+			++ws;
+		if (ws == le)
+			continue;
+		if (mText.compare((size_t)ls, (size_t)(ws - ls), indents[idx]) == 0)
+			continue;
+		const int delta = (int)indents[idx].size() - (ws - ls);
+		mText.replace((size_t)ls, (size_t)(ws - ls), indents[idx]);
+		invalidate_lines(); /* the next line's start moved by delta */
+		auto adjust = [&](int pos) {
+			if (pos <= ls)
+				return pos;
+			if (pos < ws) {
+				const int p = pos + delta;
+				return p < ls ? ls : p;
+			}
+			return pos + delta;
+		};
+		mCaret = adjust(mCaret);
+		mAnchor = adjust(mAnchor);
+	}
+	finish_edit();
+	return true;
+}
+
+bool Buffer::outdent_range(int firstLine, int lastLine, int tabwidth) {
+	if (tabwidth < 1)
+		tabwidth = 1;
+	if (firstLine < 0)
+		firstLine = 0;
+	if (lastLine < firstLine || lastLine >= line_count())
+		return false;
+	bool any = false;
+	for (int line = firstLine; line <= lastLine; ++line) {
+		const int ls = line_start(line);
+		if (ls < length() && mText[(size_t)ls] == ' ') {
+			any = true;
+			break;
+		}
+	}
+	if (!any)
+		return false;
+	note_edit(RunNone);
+	for (int line = firstLine; line <= lastLine; ++line) {
+		const int ls = line_start(line);
+		int n = 0;
+		while (n < tabwidth && ls + n < length() && mText[(size_t)(ls + n)] == ' ')
+			++n;
+		if (n == 0)
+			continue;
+		mText.erase((size_t)ls, (size_t)n);
+		invalidate_lines();
+		auto adjust = [&](int pos) {
+			if (pos <= ls)
+				return pos;
+			if (pos < ls + n)
+				return ls;
+			return pos - n;
+		};
+		mCaret = adjust(mCaret);
+		mAnchor = adjust(mAnchor);
+	}
+	finish_edit();
+	return true;
+}
+
 bool Buffer::outdent(int tabwidth) {
 	if (tabwidth < 1)
 		tabwidth = 1;

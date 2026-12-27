@@ -203,6 +203,40 @@ int main(int argc, char **argv) {
 		check_str("indent_string(-1, 4)", indent_string(-1, 4), "");
 	}
 
+	/* --- 9) indent_levels_for_range: Tab with a selection ------------------ */
+	{
+		/* Badly indented input: the levels come from the tokens, not the spaces. */
+		const std::string text = "Ndef(\\x, {\n        1\n      })\n";
+		const std::vector<LineIndent> r = indent_levels_for_range(text, 0, 2);
+		check_int("range: 3 lines", (int)r.size(), 3);
+		check_int("range: opener level 0", r[0].level, 0);
+		check_int("range: body level 1", r[1].level, 1);
+		check_int("range: closer level 0", r[2].level, 0);
+		check_bool("range: all apply", r[0].apply && r[1].apply && r[2].apply, true);
+		/* A sub-range only reports its own lines. */
+		const std::vector<LineIndent> sub = indent_levels_for_range(text, 1, 1);
+		check_int("range: sub-range size", (int)sub.size(), 1);
+		check_int("range: sub-range level", sub[0].level, 1);
+		/* Multi-line comment inside the range: apply == false, as the single line. */
+		const char *doc1 =
+			"/*\n"
+			"Ndef(\\x, {\n"
+			"        1\n"
+			"})\n"
+			"*/\n"
+			"y = 1;\n";
+		const std::vector<LineIndent> c = indent_levels_for_range(doc1, 0, 5);
+		check_bool("range: comment start not applied", c[0].apply, false);
+		check_bool("range: comment body not applied", c[1].apply, false);
+		check_bool("range: code after comment applied", c[5].apply, true);
+		/* Line starting inside a string: level 0, applied (strips indent). */
+		const std::vector<LineIndent> s = indent_levels_for_range("x = \"abc\n    def\";\n", 0, 1);
+		check_int("range: string continuation level 0", s[1].level, 0);
+		check_bool("range: string continuation applied", s[1].apply, true);
+		/* Out of bounds: empty. */
+		check_int("range: out of bounds", (int)indent_levels_for_range(text, 9, 12).size(), 0);
+	}
+
 	printf("%s: %d checks, %d failures\n", gFails ? "FAIL" : "OK", gChecks, gFails);
 	return gFails ? 1 : 0;
 }
