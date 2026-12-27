@@ -42,6 +42,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h> /* strncasecmp (blinkmode) */
 #include <string>
 #include <sys/stat.h>
 
@@ -117,7 +118,7 @@
  * off). 0.9.13: `@theme <name>` with 7 presets — One Dark is the
  * factory palette and the menu of the Inspector is built from the table — plus the
  * individual colors still working as overrides. */
-#define SC_CODE_VERSION "0.9.15"
+#define SC_CODE_VERSION "0.10.0"
 
 /* The palette is an ATTRIBUTE per token group (S5b): the factory values live in
  * the CLASS_ATTR_DEFAULT of ext_main, not here. Only the colors that are not
@@ -193,7 +194,9 @@ typedef struct _sc_code {
 
 	/* --- S5e: evaluation blink -------------------------------------------- */
 	long evalblink;             /* 1 = blink del bloque evaluado (default 1) */
-	long blinkduration;         /* blink ms (default 500, the IDE uses 600) */
+	long blinkduration;         /* blink ms: pulse spacing in flash, fade length in fade (default 150) */
+	t_symbol *blinkmode;        /* @blinkmode: "flash" (default) or "fade" */
+	long blinkrepeats;          /* @blinkrepeats: flashes in flash mode (default 3) */
 	t_jrgba blinkcolor;         /* color del blink (RGBA, atributo) */
 	t_clock *blink_clock;       /* repaints the fade (500 ms in 25 ms steps) */
 	sc_code::Blink blink_state; /* rango + reloj del blink (sc_blink.h, headless) */
@@ -209,6 +212,7 @@ typedef struct _sc_code {
 	long index_mtime;           /* stamp of the dump as last read */
 	long long index_size;
 	long index_warned;          /* the "never generated" notice goes once per object */
+	double index_check_ms;      /* last sc_code_index_refresh stat (0 = never; 1 Hz throttle) */
 
 	/* --- S6c step 2b: the bottom bar ------------------------------ */
 	long callaid;               /* 1 = reserved bar with the signature (default 1) */	double bar_h;               /* bar height in px (0 = no bar, from sc_code_bar_height) */
@@ -242,12 +246,33 @@ static double sc_code_now_ms() {
 
 /* --- S5e: blink of the evaluated block --------------------------------------- */
 
+/* --- @blinkmode: "flash" (default, scnvim-style) or "fade" (IDE InCubic) ---
+ * The Blink state stays the fade one; flash is computed at paint/tick time
+ * from its duration, which in flash mode is the pulse spacing. */
+static bool sc_code_blink_is_flash(t_sc_code *x) {
+	if (!x->blinkmode)
+		return false;
+	const char *s = x->blinkmode->s_name;
+	if (std::strlen(s) != 5)
+		return false;
+	return !strncasecmp(s, "flash", 5);
+}
+static double sc_code_blink_alpha(t_sc_code *x, double now) {
+	if (!sc_code_blink_is_flash(x))
+		return x->blink_state.alpha(now);
+	return sc_code::blink_flash_alpha(x->blink_state.duration(), x->blinkrepeats,
+	                                  x->blink_state.elapsed(now));
+}
+
 /* One fade tick: when the blink clock says it is over (500 ms), it turns off and
  * repaints one last time without the background. In the meantime it repaints with
  * whatever alpha applies; paint is cheap (only visible rows). */
 static void sc_code_blink_tick(t_sc_code *x) {
 	const double now = sc_code_now_ms();
-	if (x->blink_state.expired(now))
+	if (sc_code_blink_is_flash(x)
+	        ? x->blink_state.elapsed(now) >=
+	              sc_code::blink_flash_total(x->blink_state.duration(), x->blinkrepeats)
+	        : x->blink_state.expired(now))
 		x->blink_state.stop();
 	jbox_redraw(&x->j_box);
 	if (x->blink_state.active() && x->blink_clock)
@@ -337,6 +362,8 @@ static void sc_code_blink_cancel(t_sc_code *x) {
 /* true if there is a usable @file (the empty attribute means "no file"). */
 static bool sc_code_has_file(t_sc_code *x) { return x->filename && x->filename->s_name[0]; }
 
+static void sc_code_text_changed(t_sc_code *x); /* defined below */
+
 /* Loads a `.scd` into the buffer: it is a LOAD, not an edit ⇒ it resets undo, caret
  * and scroll. On failure it does not touch the document (whatever was there stays).
  * Used by `@file` (autoload) and the context menu (Load from File…). */
@@ -358,6 +385,7 @@ static bool sc_code_load_from_path(t_sc_code *x, const char *path) {
 		return false;
 	}
 	x->buf->set_text(text);
+	sc_code_text_changed(x);
 	x->hl.reset();
 	x->wraps.reset(); /* S5e: the wrap is redone with the new document */
 	sc_code_blink_cancel(x);
@@ -415,6 +443,20 @@ static void sc_code_autowrite_tick(t_sc_code *x) { sc_code_write_file(x); }
 /* Defined further down (leaves the caret visible and triggers the `@file`
  * autowrite). */
 static void sc_code_after_key(t_sc_code *x, int line_before);
+
+/* Marks the patcher modified when the text really changed (length check:
+ * moving the caret must not dirty it). `object_attr_touch` does not do this:
+ * the text lives in the `jsave` dictionary, not in an attribute. */
+static void sc_code_text_changed(t_sc_code *x)
+{
+	if (((t_jbox *)x)->b_patcher)
+		jpatcher_set_dirty(((t_jbox *)x)->b_patcher, 1);
+}
+static void sc_code_text_changed_if(t_sc_code *x, int len_before)
+{
+	if (x->buf->length() != len_before)
+		sc_code_text_changed(x);
+}
 
 /* `~` ⇒ $HOME and one pair of surrounding quotes (`'…'` or `"…"`) removed; the rest
  * is used as is (absolute, or relative to the Max cwd). The quotes are the ones a
@@ -562,6 +604,7 @@ static void sc_code_snip_expand(t_sc_code *x, const sc_code::EvalSpan &span, con
 	if (!x->buf->insert_text(*body)) /* replaces the selection: one undo step */
 		return;
 	sc_code_after_key(x, line_before);
+	sc_code_text_changed_if(x, len_before);
 	if (x->autowrite && x->buf->length() != len_before)
 		sc_code_autowrite_poke(x);
 	/* `post()` (not `object_post()`): no "sc_code:" prefix, so it reads like the sclang
@@ -650,13 +693,17 @@ static void sc_code_index_msg(t_sc_code *x, t_symbol *s, long argc, t_atom *argv
 }
 
 /* S6c step 2b: the dump is read HERE, not by the message above (sclang writes it
- * asynchronously and nothing in `sc_code` waits for it). The stamp is `stat`ed on every
- * paint — two syscalls, cheaper than a timer and it can never leave the bar stale —
- * and the 1,16 MB file is parsed ONLY when mtime/size changed (once per regeneration,
+ * asynchronously and nothing in `sc_code` waits for it). The stamp is `stat`ed at most
+ * once per second (throttled by index_check_ms, shared by paint / completion) and the
+ * 1,16 MB file is parsed ONLY when mtime/size changed (once per regeneration,
  * `@callaid 0` costs nothing: no stat, no bar. */
 static void sc_code_index_refresh(t_sc_code *x) {
 	if (!x->callaid || !x->index)
 		return;
+	const double now = sc_code_now_ms();
+	if (x->index_check_ms > 0. && now - x->index_check_ms < 1000.)
+		return; /* < 1 Hz: no stat */
+	x->index_check_ms = now;
 	const std::string path = sc_code_index_path(x);
 	if (path.empty())
 		return;
@@ -959,8 +1006,10 @@ static void sc_code_insert_drop(t_sc_code *x, const std::vector<std::string> &na
 		return;
 
 	const int line_before = x->buf->line_of_offset(x->buf->caret());
+	const int len_before = x->buf->length();
 	x->buf->insert_text(text); /* replaces the selection: one undo step */
 	sc_code_after_key(x, line_before);
+	sc_code_text_changed_if(x, len_before);
 	if (x->autowrite)
 		sc_code_autowrite_poke(x);
 	jbox_redraw(&x->j_box);
@@ -1219,7 +1268,12 @@ C74_EXPORT void ext_main(void *r) {
 
 	CLASS_ATTR_LONG(c, "blinkduration", 0, t_sc_code, blinkduration);
 	CLASS_ATTR_ACCESSORS(c, "blinkduration", NULL, (method)sc_code_set_blinkduration);
-	CLASS_ATTR_DEFAULT_SAVE(c, "blinkduration", 0, "500");
+	CLASS_ATTR_DEFAULT_SAVE(c, "blinkduration", 0, "150");
+	CLASS_ATTR_SYM(c, "blinkmode", 0, t_sc_code, blinkmode);
+	CLASS_ATTR_DEFAULT_SAVE(c, "blinkmode", 0, "flash");
+	CLASS_ATTR_ENUM(c, "blinkmode", 0, "fade flash");
+	CLASS_ATTR_LONG(c, "blinkrepeats", 0, t_sc_code, blinkrepeats);
+	CLASS_ATTR_DEFAULT_SAVE(c, "blinkrepeats", 0, "3");
 
 	CLASS_ATTR_RGBA(c, "blinkcolor", 0, t_sc_code, blinkcolor);
 	CLASS_ATTR_DEFAULT_SAVE_PAINT(c, "blinkcolor", 0, SC_THEME_ONEDARK_BLINK);
@@ -1283,6 +1337,7 @@ static t_sc_code *sc_code_new(t_symbol *s, long argc, t_atom *argv) {
 	x->index_mtime = 0;
 	x->index_size = -1;
 	x->index_warned = 0;
+	x->index_check_ms = 0.;
 	x->completer = new sc_code::Completer();
 	x->compl_open = 0;
 	x->compl_cycle = 0;
@@ -1304,7 +1359,9 @@ static t_sc_code *sc_code_new(t_symbol *s, long argc, t_atom *argv) {
 	x->wrap = 1;
 	x->text_cols = 0;
 	x->evalblink = 1;
-	x->blinkduration = (long)sc_code::Blink::kDefaultDuration;
+	x->blinkduration = 150; /* factory default: flash, 3 pulses spaced 150 ms */
+	x->blinkmode = gensym("flash"); /* @blinkmode: flash | fade */
+	x->blinkrepeats = 3; /* @blinkrepeats: flashes in flash mode */
 	x->blink_clock = clock_new(x, (method)sc_code_blink_tick);
 	/* `object_alloc` returns zeroed memory and the C++ members (wrap vectors,
 	 * blink state) rely on that; they are still set explicitly, like `x->scroll =
@@ -1561,7 +1618,9 @@ static void sc_code_caret_visible(t_sc_code *x) {
  * caret visible. Cheap: `invalidate_from` is O(1) and the relexing is lazy. */
 static void sc_code_after_key(t_sc_code *x, int line_before) {
 	const int line_after = x->buf->line_of_offset(x->buf->caret());
-	x->hl.invalidate_from(line_before < line_after ? line_before : line_after);
+	const int first = line_before < line_after ? line_before : line_after;
+	x->hl.invalidate_from(first);
+	x->wraps.invalidate_from(first);
 	sc_code_caret_visible(x);
 }
 
@@ -1680,6 +1739,14 @@ static bool sc_code_compl_refresh(t_sc_code *x, int cycle, int min_prefix) {
 			x->completer->clear_external();
 		}
 	}
+	/* Below the threshold there is nothing to suggest (`suggest` would say so
+	 * anyway): do not pay the full document scan of `sync` for it. The pool
+	 * stays stale until a keystroke reaches `min_prefix`, which is when it
+	 * matters. */
+	if (!sc_code::Completer::prefix_ok(text, x->buf->caret(), min_prefix)) {
+		sc_code_compl_close(x);
+		return false;
+	}
 	x->completer->sync(text, x->buf->revision());
 
 	sc_code::Completion c;
@@ -1747,6 +1814,7 @@ static void sc_code_compl_accept(t_sc_code *x) {
 	if (!x->buf->insert_text(word))
 		return;
 	sc_code_after_key(x, line_before);
+	sc_code_text_changed_if(x, len);
 	if (x->autowrite && x->buf->length() != len)
 		sc_code_autowrite_poke(x);
 	jbox_redraw(&x->j_box);
@@ -1778,7 +1846,10 @@ static bool sc_code_arg_label(t_sc_code *x) {
 	/* A space after the comma when the user went straight from `,` to Tab (`440,` ⇒
 	 * `440, phase: `); if a space is already there it is not doubled. */
 	const bool after_comma = caret > 0 && text[(size_t)caret - 1] == ',';
-	return x->buf->insert_text((after_comma ? " " : "") + sig->args[(size_t)cc.arg] + ": ");
+	const bool ok = x->buf->insert_text((after_comma ? " " : "") + sig->args[(size_t)cc.arg] + ": ");
+	if (ok)
+		sc_code_text_changed(x);
+	return ok;
 }
 
 /* S6c: height of the RESERVED bar. 0 with `@callaid 0` (the text gets the whole box
@@ -2016,7 +2087,7 @@ static void sc_code_paint(t_sc_code *x, t_object *view) {
 	 * the fade marks (500 ms, sc_blink). It goes after the selection so that it shows
 	 * even when the evaluated block is the selection. */
 	if (x->blink_state.active()) {
-		const double a = x->blink_state.alpha(sc_code_now_ms());
+		const double a = sc_code_blink_alpha(x, sc_code_now_ms());
 		/* The offsets are clamped to the current document: the range was computed at eval
 		 * time and the text may have shrunk during these 500 ms (no garbage must be
 		 * drawn). */
@@ -2281,6 +2352,7 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 	 * a letter is its ASCII and without ⌘ it has to remain printable text. */
 	if (cmd && sc_code_command_key(x, keycode, shift)) {
 		sc_code_after_key(x, line_before);
+		sc_code_text_changed_if(x, len_before);
 		jbox_redraw(&x->j_box);
 		return 1;
 	}
@@ -2325,7 +2397,8 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 	const bool slash_key = (keycode == K_SLASH || textcharacter == '/');
 	const bool panic_key = (keycode == K_PERIOD && (cmd || ctrl)) || (slash_key && cmd);
 	if (panic_key) {
-		object_post((t_object *)x, "panic");
+		/* No object_post here: sc3~ posts the panic line itself when it
+		 * receives the outlet message (double post otherwise). */
 		outlet_anything(x->out_eval, gensym("panic"), 0, NULL);
 		return 1;
 	}
@@ -2353,7 +2426,8 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 			/* Autoindent with the IDE engine (`sc_indent` port): the level comes from
 			 * the nesting of the line up to the caret, with the IDE rules (a `(` in
 			 * column 0 does not add a level, etc. — see sc_indent.h). */
-			const int level = sc_code::indent_level_at_offset(buf.text(), buf.caret());
+			const int level = sc_code::indent_level_at_hl(
+				x->hl, buf, buf.line_of_offset(buf.caret()), buf.col_of_offset(buf.caret()));
 			buf.insert_newline(sc_code::indent_string(level, (int)x->tabwidth));
 			break;
 		}
@@ -2483,7 +2557,7 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 				buf.outdent_range(first, last, (int)x->tabwidth);
 			} else {
 				const std::vector<sc_code::LineIndent> levels =
-					sc_code::indent_levels_for_range(buf.text(), first, last);
+					sc_code::indent_levels_for_range_hl(x->hl, buf, first, last);
 				std::vector<std::string> indents;
 				for (size_t i = 0; i < levels.size(); ++i) {
 					if (levels[i].apply) {
@@ -2540,7 +2614,7 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 			const int line = buf.line_of_offset(buf.caret());
 			/* Port of insertMatchingTokens L400 with the indent() exceptions
 			 * (multi-line comment / start of comment ⇒ no reindent). */
-			const sc_code::LineIndent li = sc_code::indent_for_line_at_offset(buf.text(), buf.caret());
+			const sc_code::LineIndent li = sc_code::indent_for_line_hl(x->hl, buf, line);
 			if (li.apply)
 				buf.reindent_line(line, sc_code::indent_string(li.level, (int)x->tabwidth));
 		}
@@ -2556,6 +2630,7 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 	 * usable with documents taller than the box (typing, arrows, ⌘↑/↓,
 	 * PageUp/Down…). */
 	sc_code_after_key(x, line_before);
+	sc_code_text_changed_if(x, len_before);
 	if (x->autowrite && buf.length() != len_before)
 		sc_code_autowrite_poke(x);
 
@@ -2696,6 +2771,7 @@ static void sc_code_menu_load(t_sc_code *x) {
 
 static void sc_code_menu_action(t_sc_code *x, int item) {
 	const int line_before = x->buf->line_of_offset(x->buf->caret());
+	const int len_before = x->buf->length();
 	sc_code::Buffer &buf = *x->buf;
 	const bool ro = x->readonly != 0;
 	switch (item) {
@@ -2739,6 +2815,7 @@ static void sc_code_menu_action(t_sc_code *x, int item) {
 		return;
 	}
 	sc_code_after_key(x, line_before); /* invalida highlight / autowrite / redraw */
+	sc_code_text_changed_if(x, len_before);
 	jbox_redraw(&x->j_box);
 }
 

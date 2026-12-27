@@ -65,4 +65,29 @@ class Blink {
 	double mDuration = kDefaultDuration;
 };
 
+/* scnvim-style flash (binary, no fade): `repeats` pulses of duration/repeats
+ * ms, spaced one `duration` apart. Defaults: 150 ms, 3 pulses => ON at
+ * [0,50), [150,200), [300,350) and the whole flash lasts 350 ms. Pure
+ * functions (no Max): pinned in tests/blink_test.cpp. `repeats` is clamped
+ * to [1, 16], the same range the object applies. */
+inline long blink_flash_repeats(long repeats) {
+	return repeats < 1 ? 1 : (repeats > 16 ? 16 : repeats);
+}
+inline double blink_flash_total(double duration_ms, long repeats) {
+	if (duration_ms <= 0.)
+		return 0.;
+	const long r = blink_flash_repeats(repeats);
+	return (r - 1) * duration_ms + duration_ms / (double)r;
+}
+inline double blink_flash_alpha(double duration_ms, long repeats, double elapsed_ms) {
+	if (duration_ms <= 0. || elapsed_ms < 0.)
+		return 0.;
+	const long r = blink_flash_repeats(repeats);
+	const double on = duration_ms / (double)r;
+	const long idx = (long)(elapsed_ms / duration_ms);
+	if (idx >= r)
+		return 0.;
+	return (elapsed_ms - idx * duration_ms) < on ? 1. : 0.;
+}
+
 } // namespace sc_code

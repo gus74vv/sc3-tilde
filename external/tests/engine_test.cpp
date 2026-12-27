@@ -146,6 +146,14 @@ int main(int argc, char **argv)
 	}
 
 	Sc3EngineStatus st = eng.status();
+	// The atomics-only snapshot must mirror status() when ready.
+	{
+		const Sc3EngineStatusLight lt = eng.statusLight();
+		check(lt.ready && !lt.booting && !lt.failed && lt.bootMs == st.bootMs &&
+		          lt.sampleRate == st.sampleRate && lt.numUnits == st.numUnits &&
+		          lt.busyMs == st.busyMs && lt.stuck == st.stuck,
+		      "statusLight() mirrors status() on the atomics fields");
+	}
 	std::printf("[info] boot in %ld ms (async from open())\n", st.bootMs);
 	std::printf("[info] s.options: maxNodes=%ld memSize=%ldKB numWireBufs=%ld numRGens=%ld\n"
 	            "       numBuffers=%ld numAudioBusChannels=%ld (in=%ld out=%ld)\n"
@@ -636,6 +644,28 @@ int main(int argc, char **argv)
 		check(!rest.empty(), std::string("the rest is left for the next flush (") +
 		                         std::to_string(rest.size()) + " bytes)");
 		eng.takePost();
+	}
+
+	// --- Backpressure on the eval queue. A flood must not grow the queue
+	// past kMaxPendingEvals; the excess is dropped (and reported on `err`)
+	// instead of running in sequence after a stuck eval returns. ------------
+	{
+		const long droppedBefore = eng.droppedEvals();
+		for (int i = 0; i < 400; ++i)
+			eng.evalSilent("1 + 1;");
+		check(eng.queuedJobs() <= Sc3Engine::kMaxPendingEvals,
+		      std::string("eval flood capped at kMaxPendingEvals (queuedJobs=") +
+		          std::to_string(eng.queuedJobs()) + ")");
+		check(eng.droppedEvals() > droppedBefore,
+		      std::string("excess evals dropped, not queued (dropped=") +
+		          std::to_string(eng.droppedEvals() - droppedBefore) + ")");
+		for (int i = 0; i < 3000 && (eng.queuedJobs() > 0 || eng.evalBusyMs() > 0); ++i)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		check(eng.queuedJobs() == 0 && eng.evalBusyMs() == 0,
+		      "the accepted evals drain and the worker goes idle");
+		const std::string errs = eng.takeError();
+		check(errs.find("eval dropped") != std::string::npos,
+		      "the drop is reported on the error outlet");
 	}
 
 	eng.release();

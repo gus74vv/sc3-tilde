@@ -135,6 +135,21 @@ struct Sc3EngineStatus {
 	std::string error;           // last boot error (empty if ok)
 };
 
+// Atomics-only snapshot for the periodic paths (flush every 100 ms, per
+// instance): no `outMtx`, no copy of `Sc3EngineStatus` (strings included).
+// `status()` stays the full snapshot, for transitions and `info`.
+struct Sc3EngineStatusLight {
+	bool ready = false;
+	bool booting = false;
+	bool failed = false;
+	long bootMs = 0;
+	int port = 0; // effective World UDP port (0 = not bound yet)
+	double sampleRate = 0.0;
+	long numUnits = 0;
+	long busyMs = 0;
+	bool stuck = false;
+};
+
 // ------------------------------------------------------- 3.5: audio cursor
 // Read position of ONE instance (one `sc3~`) inside the single stream produced
 // by the World. The World advances by **absolute** sample position: the first
@@ -176,6 +191,7 @@ public:
 	bool isReady() const;
 	bool isBooting() const;
 	Sc3EngineStatus status() const;
+	Sc3EngineStatusLight statusLight() const; // atomics only; see above
 
 	// Diagnostics for `info`/`sc3~`: the boot state as a word (idle / booting /
 	// ready / failed) and how many evals are still waiting for the worker. A
@@ -192,6 +208,12 @@ public:
 	static constexpr long kEvalStuckMs = 10000;
 	long evalBusyMs() const; // ms the running eval has been going (0 = idle)
 	bool evalStuck() const;  // evalBusyMs() > kEvalStuckMs
+	// Backpressure: at most this many evals wait for the worker. Beyond it the
+	// NEW eval is dropped (not the ones already queued) and reported on the
+	// `error` outlet — a hung eval must not let the user enqueue dozens that
+	// would run in sequence when (if) it returns.
+	static constexpr long kMaxPendingEvals = 32;
+	long droppedEvals() const; // evals dropped by the cap above (cumulative)
 
 	// --- sclang: enqueue only (the worker runs it) ---------------------------
 	// eval() prints the result like the IDE post window (`-> value`);

@@ -150,10 +150,11 @@ $(B)/buffer_test: tests/buffer_test.cpp sc_buffer.cpp sc_buffer.h
 	@mkdir -p $(B)
 	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) tests/buffer_test.cpp sc_buffer.cpp -o $@
 
-# S3: indentation = port of the IDE engine (needs the lexer, not the buffer).
+# S3: indentation = port of the IDE engine (needs the lexer; the *_hl queries
+# also need the buffer and the highlight cache).
 $(B)/indent_test: tests/indent_test.cpp sc_indent.cpp sc_indent.h $(CORE_SRC) $(CORE_HDR)
 	@mkdir -p $(B)
-	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) tests/indent_test.cpp sc_indent.cpp sc_lexer.cpp -o $@
+	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) tests/indent_test.cpp sc_indent.cpp sc_lexer.cpp sc_buffer.cpp sc_highlight.cpp sc_theme.cpp -o $@
 
 # S5 (brought forward): vertical scroll = pure geometry, no buffer, no lexer.
 $(B)/scroll_test: tests/scroll_test.cpp sc_scroll.cpp sc_scroll.h
@@ -170,7 +171,7 @@ $(B)/highlight_test: tests/highlight_test.cpp sc_highlight.cpp sc_highlight.h $(
 # but the code is the full editor. `sc_code` is pure UI: it links neither SC nor MSP
 # (every Max symbol is resolved by the host with -undefined dynamic_lookup).
 # Bundle version (keep it in sync with SC_CODE_VERSION in sc_code.cpp).
-SC_CODE_VER := 0.9.15
+SC_CODE_VER := 0.10.0
 
 $(B)/sc_code.mxo: $(UI_SRC) $(UI_HDR) bundle/Info.plist.in $(CORE_SRC) $(CORE_HDR) $(B)/jpatcher_syms.o
 	@mkdir -p $(B)/sc_code.mxo/Contents/MacOS

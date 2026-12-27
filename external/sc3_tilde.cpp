@@ -63,7 +63,7 @@
 
 #include "Sc3Engine.h"
 
-#define SC3_TILDE_VERSION "0.16.6"
+#define SC3_TILDE_VERSION "0.17.0"
 
 /* Local gain ramp (anti-click). 8 ms is inaudible as a fade and is enough for
    the cut not to be heard. SC's stop is queued AFTER the ramp reached
@@ -1035,10 +1035,11 @@ static void sc3_flush(t_sc3 *x)
 		// reported, on the main thread and after draining the startup posts (so
 		// the order in the console matches SC's).
 		Sc3Engine &eng = Sc3Engine::instance();
-		Sc3EngineStatus st = eng.status();
-		const int now = st.ready ? 2 : (st.failed ? 3 : (st.booting ? 1 : 0));
+		const Sc3EngineStatusLight lt = eng.statusLight();
+		const int now = lt.ready ? 2 : (lt.failed ? 3 : (lt.booting ? 1 : 0));
 		if (now != x->boot_seen) {
 			x->boot_seen = now;
+			Sc3EngineStatus st = eng.status(); /* full status: once per transition */
 			if (now == 2) {
 				sc3_post(x, "open: boot ready in %ld ms", st.bootMs);
 				sc3_report_status(x);
@@ -1074,18 +1075,18 @@ static void sc3_flush(t_sc3 *x)
 		   interrupted (the embedded client has no SIGINT/hook), so the least we owe
 		   the user is to SAY it — once per eval — instead of looking dead while sclang
 		   burns memory. */
-		if (st.stuck) {
+		if (lt.stuck) {
 			if (!x->stuck_warned) {
 				x->stuck_warned = 1;
 				std::string msg =
-				    "eval has been running for " + std::to_string(st.busyMs / 1000) +
+				    "eval has been running for " + std::to_string(lt.busyMs / 1000) +
 				    " s and has not returned: sclang CANNOT be interrupted (the code is "
 				    "probably looping). Audio and the World still work, but new evals are "
 				    "dropped — restart Max. `info` shows busy=…";
 				object_error((t_object *)x, "sc3~: %s", msg.c_str());
 				sc3_emit(x, x->out_err, "error", msg.c_str());
 			}
-		} else if (st.busyMs == 0) {
+		} else if (lt.busyMs == 0) {
 			x->stuck_warned = 0;
 		}
 	} else {
@@ -1178,8 +1179,11 @@ static void sc3_perform64(t_sc3 *x, t_object *dsp64, double **ins, long numins,
 		for (long ch = 0; ch < nch; ++ch)
 			memset(outs[ch], 0, (size_t)sampleframes * sizeof(double));
 
-	// There is a single gain ramp for all channels (the fade belongs to the
-	// object, not to a channel). The target is set by main (panic → 0, eval → 1).
+	// Single pass: gain ramp + peak. The ramp advances once per sample frame
+	// (shared by all channels, as before) and the peak is taken on the value
+	// actually written, post-gain. When `pull` failed the buffers are already
+	// zeroed: only the scalar ramp advances, no buffer traffic.
+	float pk = 0.0f;
 	for (long i = 0; i < sampleframes; i++) {
 		if (g < target) {
 			g += step;
@@ -1190,9 +1194,18 @@ static void sc3_perform64(t_sc3 *x, t_object *dsp64, double **ins, long numins,
 			if (g < target)
 				g = target;
 		}
-		if (g != 1.0f)
-			for (long ch = 0; ch < nch; ++ch)
-				outs[ch][i] *= (double)g;
+		if (ok) {
+			for (long ch = 0; ch < nch; ++ch) {
+				double v = outs[ch][i];
+				if (g != 1.0f) {
+					v *= (double)g;
+					outs[ch][i] = v;
+				}
+				const double a = v < 0.0 ? -v : v;
+				if (a > pk)
+					pk = (float)a;
+			}
+		}
 	}
 	x->gain = g;
 
@@ -1201,15 +1214,6 @@ static void sc3_perform64(t_sc3 *x, t_object *dsp64, double **ins, long numins,
 	   leaves the object and something downstream eats it" (a live.gain~ slider at
 	   -inf, an ezdac~ switched off). */
 	{
-		float pk = 0.0f;
-		for (long ch = 0; ch < nch; ++ch) {
-			const double *o = outs[ch];
-			for (long i = 0; i < sampleframes; ++i) {
-				const double a = o[i] < 0.0 ? -o[i] : o[i];
-				if (a > pk)
-					pk = (float)a;
-			}
-		}
 		x->outPeak.store(pk, std::memory_order_relaxed);
 		x->dspBlocks.store(x->dspBlocks.load(std::memory_order_relaxed) + 1,
 		                   std::memory_order_relaxed);

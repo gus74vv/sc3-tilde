@@ -81,6 +81,12 @@ class Completer {
 	 * bother on the first letter) and 1 (or 0, see above) when the user asks. */
 	bool suggest(const std::string &text, int caret, int cycle, int min_prefix, Completion &out) const;
 
+	/* Length of the token ending at `caret` (word run + `~`/`\` sigil, as in
+	 * `suggest`) is >= `min_prefix`. `min_prefix <= 0` always passes. The object
+	 * gates `sync` on this so a keystroke below the threshold does not pay the
+	 * full document scan. */
+	static bool prefix_ok(const std::string &text, int caret, int min_prefix);
+
 	/* Membership in the sclang "word token": [A-Za-z0-9_] (the same ASCII table as
 	 * `Buffer::is_word_byte`; repeated here so the module does not depend on the
 	 * buffer — it only sees `std::string`). */

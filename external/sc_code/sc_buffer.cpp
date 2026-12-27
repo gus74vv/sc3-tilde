@@ -94,6 +94,7 @@ void Buffer::set_text(const std::string &text) {
 	mAnchor = 0;
 	mGoalCol = -1;
 	mRun = RunNone;
+	mUndoOpen = false;
 	mUndo.clear();
 	mRedo.clear();
 	invalidate_lines();
@@ -312,64 +313,106 @@ std::string Buffer::selected_text() const {
 }
 
 /**********************************************************************/
-/* undo: snapshots with per-burst coalescing                            */
+/* splices: text mutation + incremental line index                      */
 
-void Buffer::push_state(const State &s) {
-	mUndo.push_back(s);
+void Buffer::apply_edit(int pos, int eraseLen, const std::string &inserted) {
+	ensure_lines(); /* mLineStarts must be valid to shift it incrementally */
+	bool crosses = inserted.find('\n') != std::string::npos;
+	if (!crosses) {
+		for (int i = pos; i < pos + eraseLen && !crosses; ++i)
+			crosses = (mText[(size_t)i] == '\n');
+	}
+	mText.replace((size_t)pos, (size_t)eraseLen, inserted);
+	if (crosses) {
+		mLinesDirty = true; /* rebuild lazily on the next line query */
+		return;
+	}
+	const int delta = (int)inserted.size() - eraseLen;
+	if (delta != 0) {
+		for (size_t i = 0; i < mLineStarts.size(); ++i)
+			if (mLineStarts[i] > pos)
+				mLineStarts[i] += delta;
+	}
+}
+
+void Buffer::splice_text(int pos, int eraseLen, const std::string &inserted) {
+	if (mUndoOpen && !mUndo.empty()) {
+		Edit e;
+		e.pos = pos;
+		e.erased = mText.substr((size_t)pos, (size_t)eraseLen);
+		e.inserted = inserted;
+		mUndo.back().edits.push_back(std::move(e));
+	}
+	apply_edit(pos, eraseLen, inserted);
+}
+
+/**********************************************************************/
+/* undo: diffs with per-burst coalescing                                 */
+
+void Buffer::push_entry(const UndoEntry &e) {
+	mUndo.push_back(e);
 	while ((int)mUndo.size() > kUndoLimit)
 		mUndo.erase(mUndo.begin());
 }
 
 void Buffer::note_edit(RunTag tag) {
-	/* Same burst ⇒ NO other snapshot is stacked: the undo step is the one
-	 * already recorded when the burst started (continuous typing, held ⌫). */
-	const bool coalesce = (tag != RunNone && mRun == tag);
+	/* Same burst ⇒ NO new entry is opened: the splices are recorded in the
+	 * entry already opened when the burst started (continuous typing, held ⌫). */
+	const bool coalesce = (tag != RunNone && mRun == tag && !mUndo.empty());
 	if (!coalesce) {
-		State st;
-		st.text = mText;
-		st.caret = mCaret;
-		st.anchor = mAnchor;
-		push_state(st);
+		UndoEntry e;
+		e.edits.clear();
+		e.caretBefore = mCaret;
+		e.anchorBefore = mAnchor;
+		e.caretAfter = mCaret;
+		e.anchorAfter = mAnchor;
+		push_entry(e);
 	}
 	mRedo.clear();
 	mRun = tag;
+	mUndoOpen = true;
 }
 
-void Buffer::finish_edit() { invalidate_lines(); }
-
-void Buffer::restore(const State &s) {
-	mText = s.text;
-	mCaret = s.caret;
-	mAnchor = s.anchor;
-	mGoalCol = -1;
-	invalidate_lines();
+void Buffer::finish_edit() {
+	++mRevision; /* one edit operation = one revision (see revision()) */
+	if (mUndoOpen && !mUndo.empty()) {
+		mUndo.back().caretAfter = mCaret;
+		mUndo.back().anchorAfter = mAnchor;
+	}
+	mUndoOpen = false;
 }
 
 bool Buffer::undo() {
 	if (mUndo.empty())
 		return false;
-	State cur;
-	cur.text = mText;
-	cur.caret = mCaret;
-	cur.anchor = mAnchor;
-	mRedo.push_back(cur);
-	restore(mUndo.back());
+	UndoEntry e = std::move(mUndo.back());
 	mUndo.pop_back();
+	for (auto it = e.edits.rbegin(); it != e.edits.rend(); ++it)
+		apply_edit(it->pos, (int)it->inserted.size(), it->erased);
+	++mRevision;
+	mCaret = e.caretBefore;
+	mAnchor = e.anchorBefore;
+	mGoalCol = -1;
 	mRun = RunNone;
+	mUndoOpen = false;
+	mRedo.push_back(std::move(e));
 	return true;
 }
 
 bool Buffer::redo() {
 	if (mRedo.empty())
 		return false;
-	State cur;
-	cur.text = mText;
-	cur.caret = mCaret;
-	cur.anchor = mAnchor;
-	push_state(cur);
-	restore(mRedo.back());
+	UndoEntry e = std::move(mRedo.back());
 	mRedo.pop_back();
+	for (const Edit &ed : e.edits)
+		apply_edit(ed.pos, (int)ed.erased.size(), ed.inserted);
+	++mRevision;
+	mCaret = e.caretAfter;
+	mAnchor = e.anchorAfter;
+	mGoalCol = -1;
 	mRun = RunNone;
+	mUndoOpen = false;
+	push_entry(std::move(e));
 	return true;
 }
 
@@ -381,7 +424,7 @@ bool Buffer::delete_selection_impl() {
 		return false;
 	const int s = selection_start();
 	const int e = selection_end();
-	mText.erase((size_t)s, (size_t)(e - s));
+	splice_text(s, e - s, std::string());
 	mCaret = s;
 	mAnchor = s;
 	return true;
@@ -404,7 +447,7 @@ bool Buffer::insert_text(const std::string &text) {
 	note_edit(multiline ? RunNone : RunInsert); /* a newline cuts the burst */
 	delete_selection_impl();
 	if (!text.empty()) {
-		mText.insert((size_t)mCaret, text);
+		splice_text(mCaret, 0, text);
 		mCaret += (int)text.size();
 	}
 	mAnchor = mCaret;
@@ -447,7 +490,7 @@ bool Buffer::insert_char(unsigned int codepoint) {
 					const int e = selection_end();
 					const std::string inner = mText.substr((size_t)s, (size_t)(e - s));
 					note_edit(RunNone);
-					mText = mText.substr(0, (size_t)s) + token + inner + matching + mText.substr((size_t)e);
+					splice_text(s, e - s, std::string(1, token) + inner + matching);
 					mAnchor = s + 1;
 					mCaret = e + 1;
 					finish_edit();
@@ -464,7 +507,7 @@ bool Buffer::insert_char(unsigned int codepoint) {
 			if (isOpening) {
 				note_edit(RunNone); /* the pair is its own undo step */
 				const std::string pair = std::string(1, token) + matching;
-				mText.insert((size_t)mCaret, pair);
+				splice_text(mCaret, 0, pair);
 				mCaret += 1;
 				mAnchor = mCaret;
 				finish_edit();
@@ -506,7 +549,7 @@ bool Buffer::backspace() {
 		}
 		if (expect && mCaret < length() && mText[(size_t)mCaret] == expect) {
 			note_edit(RunNone);
-			mText.erase((size_t)mCaret - 1, 2);
+			splice_text(mCaret - 1, 2, std::string());
 			mCaret -= 1;
 			mAnchor = mCaret;
 			finish_edit();
@@ -516,7 +559,7 @@ bool Buffer::backspace() {
 
 	note_edit(RunBackspace);
 	const int from = prev_codepoint(mText, mCaret);
-	mText.erase((size_t)from, (size_t)(mCaret - from));
+	splice_text(from, mCaret - from, std::string());
 	mCaret = from;
 	mAnchor = from;
 	finish_edit();
@@ -530,7 +573,7 @@ bool Buffer::delete_forward() {
 		return false;
 	note_edit(RunDelete);
 	const int to = next_codepoint(mText, mCaret);
-	mText.erase((size_t)mCaret, (size_t)(to - mCaret));
+	splice_text(mCaret, to - mCaret, std::string());
 	mAnchor = mCaret;
 	finish_edit();
 	return true;
@@ -541,7 +584,7 @@ bool Buffer::insert_tab(int tabwidth) {
 		tabwidth = 1;
 	note_edit(RunNone);
 	delete_selection_impl();
-	mText.insert((size_t)mCaret, std::string((size_t)tabwidth, ' '));
+	splice_text(mCaret, 0, std::string((size_t)tabwidth, ' '));
 	mCaret += tabwidth;
 	mAnchor = mCaret;
 	finish_edit();
@@ -583,9 +626,9 @@ bool Buffer::insert_newline(const std::string &indent) {
 
 	if (opensBlock && closerAhead) {
 		/* `{ | }` ⇒ `{` + salto + indent + salto + base + `}` (el cierre baja). */
-		mText = mText.substr(0, (size_t)mCaret) + "\n" + indent + "\n" + base + mText.substr((size_t)after);
+		splice_text(mCaret, after - mCaret, "\n" + indent + "\n" + base);
 	} else {
-		mText.insert((size_t)mCaret, "\n" + indent);
+		splice_text(mCaret, 0, "\n" + indent);
 	}
 	mCaret += 1 + (int)indent.size();
 	mAnchor = mCaret;
@@ -608,7 +651,7 @@ bool Buffer::reindent_line(int line, const std::string &indent) {
 	note_edit(RunInsert);
 
 	const int delta = (int)indent.size() - (int)current.size();
-	mText.replace((size_t)ls, (size_t)(ws - ls), indent);
+	splice_text(ls, ws - ls, indent);
 
 	auto adjust = [&](int pos) {
 		if (pos <= ls)
@@ -669,8 +712,7 @@ bool Buffer::reindent_range(int firstLine, int lastLine, const std::vector<std::
 		if (mText.compare((size_t)ls, (size_t)(ws - ls), indents[idx]) == 0)
 			continue;
 		const int delta = (int)indents[idx].size() - (ws - ls);
-		mText.replace((size_t)ls, (size_t)(ws - ls), indents[idx]);
-		invalidate_lines(); /* the next line's start moved by delta */
+		splice_text(ls, ws - ls, indents[idx]); /* next line's start moved by delta */
 		auto adjust = [&](int pos) {
 			if (pos <= ls)
 				return pos;
@@ -712,8 +754,7 @@ bool Buffer::outdent_range(int firstLine, int lastLine, int tabwidth) {
 			++n;
 		if (n == 0)
 			continue;
-		mText.erase((size_t)ls, (size_t)n);
-		invalidate_lines();
+		splice_text(ls, n, std::string());
 		auto adjust = [&](int pos) {
 			if (pos <= ls)
 				return pos;
@@ -738,7 +779,7 @@ bool Buffer::outdent(int tabwidth) {
 	if (n == 0)
 		return false;
 	note_edit(RunNone);
-	mText.erase((size_t)ls, (size_t)n);
+	splice_text(ls, n, std::string());
 	const int delta = mCaret - ls;
 	mCaret = ls + (delta > n ? delta - n : 0);
 	mAnchor = mCaret;

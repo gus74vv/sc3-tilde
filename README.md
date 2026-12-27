@@ -11,8 +11,8 @@ else running on the machine:
 
 | object | version | what it is |
 |---|---|---|
-| `sc3~` | 0.16.6 | Runs **sclang + scsynth in-process** inside Max. You send it SuperCollider code; the audio lands on Max's own audio buses, so it can be patched, mixed and processed like any other Max signal. |
-| `sc_code` | 0.9.15 | An in-patch code editor with the SuperCollider IDE's evaluation UX (`⇧Return`, `⌘Return`, `⌘⇧Return`), syntax highlighting, undo, auto-indent, bracket matching, snippets and a `.scd` open/save menu. A bottom bar shows the signature of the call under the caret (current argument highlighted) and offers completion: the editor *shows*, nothing is written while you type. Its outlet sends the evaluated block to `sc3~`. |
+| `sc3~` | 0.17.0 | Runs **sclang + scsynth in-process** inside Max. You send it SuperCollider code; the audio lands on Max's own audio buses, so it can be patched, mixed and processed like any other Max signal. |
+| `sc_code` | 0.10.0 | An in-patch code editor with the SuperCollider IDE's evaluation UX (`⇧Return`, `⌘Return`, `⌘⇧Return`), syntax highlighting, undo, auto-indent, bracket matching, snippets and a `.scd` open/save menu. A bottom bar shows the signature of the call under the caret (current argument highlighted) and offers completion: the editor *shows*, nothing is written while you type. Its outlet sends the evaluated block to `sc3~`. |
 
 ```
  ┌─────────┐  eval <code>       ┌────────┐
@@ -374,7 +374,14 @@ message) and try `snip.1` … `snip.4`.
   carried bus inside a `Routine`/`Task`/`Tdef`, else `~sc3out`); an explicit
   `\out` wins. Only a SynthDef that hardcodes `Out.ar(0, …)` and ignores its
   arguments stays on bus 0: give it an `out` (or initial-rate `i_out`) argument,
-  which a pattern event fills with its `\out`, or drive it from `~sc3out`.
+  which a pattern event fills with its `\out`, or drive it from `~sc3out`:
+
+  ```supercollider
+  SynthDef(\sinetest, { |out = 0, freq = 440, amp = 0.2|
+      Out.ar(out, SinOsc.ar(freq) * amp);
+  }).add;
+  Synth(\sinetest, [\freq, 440]);  // ⇒ \out = ~sc3out (the instance bus)
+  ```
 * **`Splay` with a lazy multichannel input expands past stereo.** `Splay.ar(osc * EnvGen.kr(env, …))`
   where `osc`/`env` are multichannel builds a `2 * ~size`-channel graph, so `Out.ar(0, …)` writes
   buses 0..2*~size-1 — a second `sc3~` instance (buses 2-3) hears it whenever `~size > 1`. Stock

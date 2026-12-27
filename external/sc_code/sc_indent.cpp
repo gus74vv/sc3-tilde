@@ -234,6 +234,128 @@ std::vector<LineIndent> indent_levels_for_range(const std::string &text, int fir
 	return out;
 }
 
+namespace {
+
+/* The `Highlight` cache stores EVERY token (whitespace and comments included),
+ * while `lex_line` stores only the ones the regions consume. For the indent
+ * rules only the brackets matter, and a line "starts with a closer" when its
+ * first STORABLE token is one — so skip the ones `lex_line` filters out. */
+bool first_storable_is_closer(const std::vector<Token> &toks) {
+	for (size_t i = 0; i < toks.size(); ++i) {
+		const TokenType t = toks[i].type;
+		if (t == WhiteSpace || t == SingleLineComment || t == MultiLineCommentStart)
+			continue;
+		return t == ClosingBracket;
+	}
+	return false;
+}
+
+void feed_tokens(LevelState &st, const std::vector<Token> &toks, int colCutoff) {
+	for (size_t i = 0; i < toks.size(); ++i) {
+		if (colCutoff >= 0 && toks[i].col >= colCutoff)
+			break;
+		st.feed(toks[i]);
+	}
+}
+
+} // namespace
+
+int indent_level_at_hl(Highlight &hl, const Buffer &buf, int line, int col) {
+	const int count = buf.line_count();
+	if (count <= 0)
+		return 0;
+	if (line < 0)
+		line = 0;
+	if (line >= count)
+		line = count - 1;
+	if (col < 0)
+		col = 0;
+	if (col > buf.line_length(line))
+		col = buf.line_length(line);
+
+	LevelState st;
+	for (int b = 0; b <= line; ++b) {
+		const std::vector<Token> &toks = hl.ensure(buf, b);
+		feed_tokens(st, toks, b == line ? col : -1);
+		st.end_of_block(); /* the cut IS the end of block for the new line */
+	}
+
+	/* Same IDE exception as `indent_level_at_offset`: inside a comment or a
+	 * string at the caret, the new line is not indented. */
+	const int state = lex_state_at(buf.line_text(line).substr(0, (size_t)col), hl.state_in(line));
+	if (state >= InComment || state == InString)
+		return 0;
+	return (int)st.stack.size();
+}
+
+LineIndent indent_for_line_hl(Highlight &hl, const Buffer &buf, int line) {
+	const int count = buf.line_count();
+	if (count <= 0)
+		return LineIndent{0, false};
+	if (line < 0)
+		line = 0;
+	if (line >= count)
+		line = count - 1;
+
+	LevelState st;
+	for (int b = 0; b < line; ++b) {
+		feed_tokens(st, hl.ensure(buf, b), -1);
+		st.end_of_block();
+	}
+	const std::vector<Token> &toks = hl.ensure(buf, line);
+	LineIndent r;
+	if (hl.state_in(line) == InString) {
+		r.level = 0;
+	} else {
+		const bool startsWithCloser = first_storable_is_closer(toks);
+		const int before = (int)st.stack.size();
+		feed_tokens(st, toks, -1);
+		st.end_of_block();
+		r.level = startsWithCloser ? (int)st.stack.size() : before;
+	}
+	r.apply = !hl.in_multiline_comment(line);
+	if (r.apply && buf.line_text(line).compare(0, 2, "/*") == 0)
+		r.apply = false; /* same as `indent_for_line_at_offset` */
+	return r;
+}
+
+std::vector<LineIndent> indent_levels_for_range_hl(Highlight &hl, const Buffer &buf, int firstLine,
+											 int lastLine) {
+	std::vector<LineIndent> out;
+	if (firstLine < 0)
+		firstLine = 0;
+	if (lastLine < firstLine)
+		return out;
+	const int count = buf.line_count();
+	if (firstLine >= count)
+		return out;
+	if (lastLine >= count)
+		lastLine = count - 1;
+	LevelState st;
+	for (int b = 0; b <= lastLine; ++b) {
+		const std::vector<Token> &toks = hl.ensure(buf, b);
+		const bool startsWithCloser = first_storable_is_closer(toks);
+		const int before = (int)st.stack.size();
+		if (startsWithCloser) {
+			feed_tokens(st, toks, -1);
+			st.end_of_block();
+		}
+		if (b >= firstLine) {
+			LineIndent r;
+			r.level = hl.state_in(b) == InString ? 0 : (startsWithCloser ? (int)st.stack.size() : before);
+			r.apply = !hl.in_multiline_comment(b);
+			if (r.apply && buf.line_text(b).compare(0, 2, "/*") == 0)
+				r.apply = false;
+			out.push_back(r);
+		}
+		if (!startsWithCloser) {
+			feed_tokens(st, toks, -1);
+			st.end_of_block();
+		}
+	}
+	return out;
+}
+
 std::string indent_string(int level, int indentWidth) {
 	if (level <= 0 || indentWidth <= 0)
 		return std::string();

@@ -114,6 +114,25 @@ void Completer::sync(const std::string &text, int revision) {
 		mSymbols.push_back(Entry{it->first, it->second});
 }
 
+bool Completer::prefix_ok(const std::string &text, int caret, int min_prefix) {
+	if (min_prefix <= 0)
+		return true;
+	const int len = (int)text.size();
+	if (caret < 0)
+		caret = 0;
+	if (caret > len)
+		caret = len;
+	int start = caret;
+	while (start > 0 && is_word_byte((unsigned char)text[(size_t)start - 1]))
+		--start;
+	if (start > 0) {
+		const unsigned char c = (unsigned char)text[(size_t)start - 1];
+		if (c == '~' || c == '\\')
+			--start;
+	}
+	return (caret - start) >= min_prefix;
+}
+
 static bool starts_with(const std::string &s, const std::string &prefix) {
 	return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
 }

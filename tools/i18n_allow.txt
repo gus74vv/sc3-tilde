@@ -5,3 +5,4 @@
 x = 1; // un comentario con ( y \"\n
 \"no soy un string\"\n
 \"ahora sí\";\n
+mucho mas texto aqui

@@ -67,13 +67,20 @@ class LineWrap {
 };
 
 /* Wrap cache of the WHOLE document: the scroll needs the total number of rows, so
- * resolving the visible rows is not enough. It is redone when the width or the
- * document changes (`Buffer::revision()`) — like the highlight cache, but without
- * incrementality: walking the text is O(n) and a reflow is rare (resize, or an
- * edit: 1000 lines ≈ tens of µs). */
+ * resolving the visible rows is not enough. It is redone when the width changes
+ * (full relayout) or, after `invalidate_from`, from the first line the last edit
+ * could have touched — like the highlight cache: the lines above keep their
+ * `LineWrap` and only the suffix recomputes `mFirstRow`. If no hint arrived for
+ * the current revision (an edit path that did not call `invalidate_from`), the
+ * next `ensure` falls back to a full relayout, so a missed hint is slow, never
+ * stale. */
 class WrapCache {
   public:
 	void reset();
+
+	/* O(1) hint: the first line the last edit may have touched. Called from the
+	 * same place as `Highlight::invalidate_from` after each key. */
+	void invalidate_from(int line);
 
 	/* Brings the cache up to date for `cols` cell columns. Does nothing if it already
 	 * is. */
@@ -100,6 +107,8 @@ class WrapCache {
 	int mCols = 0;
 	int mRevision = -1;
 	bool mValid = false;
+	int mDirtyFrom = 0;  /* first line possibly changed by the last edit */
+	int mDirtyRev = -1;  /* -2 = hint pending for the next ensure; -1 = none */
 };
 
 } // namespace sc_code
