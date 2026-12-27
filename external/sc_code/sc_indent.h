@@ -35,6 +35,8 @@
 #include <string>
 #include <vector>
 
+#include "sc_buffer.h"
+#include "sc_highlight.h"
 #include "sc_lexer.h"
 
 namespace sc_code {
@@ -83,6 +85,17 @@ LineIndent indent_for_line_at_offset(const std::string &text, int offset);
  * `indent_for_line_at_offset`. Clamps to the document; empty if the range is
  * out of bounds. */
 std::vector<LineIndent> indent_levels_for_range(const std::string &text, int firstLine, int lastLine);
+
+/* Same three queries, but over the `Highlight` per-line token cache instead of
+ * a fresh `lex_document` of the whole text: the object already maintains that
+ * cache for painting, invalidated from the first edited line, so a Return /
+ * closer / Tab reuses the lexing of lines above instead of redoing it. The
+ * bracket tokens and `stateIn` are the same ones `lex_line` would produce
+ * (pinned by `indent_test` against the text-based versions). */
+int indent_level_at_hl(Highlight &hl, const Buffer &buf, int line, int col);
+LineIndent indent_for_line_hl(Highlight &hl, const Buffer &buf, int line);
+std::vector<LineIndent> indent_levels_for_range_hl(Highlight &hl, const Buffer &buf,
+											 int firstLine, int lastLine);
 
 /* Indentation text: `level` × `indentWidth` spaces (the IDE with
  * `mSpaceIndent`, which is the default; we do not use tabs). */

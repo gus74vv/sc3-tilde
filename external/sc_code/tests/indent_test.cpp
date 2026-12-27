@@ -237,6 +237,43 @@ int main(int argc, char **argv) {
 		check_int("range: out of bounds", (int)indent_levels_for_range(text, 9, 12).size(), 0);
 	}
 
+	/* --- 10) the _hl variants agree with the text-based ones -----------------
+	 * The object now indents from the Highlight cache; these pin that the
+	 * cached tokens give the same levels/apply as a fresh lex_document. */
+	{
+		printf("highlight-cache variants == text variants\n");
+		const char *docs[] = {
+			"x = { |a| a + 1 }.value(2);\ny = [1, 2,\n 3, 4];\nz = \"str ( not a bracket\n still string\";\n",
+			"/* multi\n   line ( comment\n*/\nNdef(\\x, {\n  SinOsc.ar(440)\n});\n",
+			"{\n  (\n    1 + 2\n  )\n}\n",
+		};
+		for (size_t d = 0; d < sizeof(docs) / sizeof(docs[0]); ++d) {
+			Buffer buf(docs[d]);
+			Highlight hl;
+			const int lines = buf.line_count();
+			for (int ln = 0; ln < lines; ++ln) {
+				const LineIndent a = indent_for_line_hl(hl, buf, ln);
+				const LineIndent b = indent_for_line_at_offset(buf.text(), buf.line_start(ln));
+				check_int("hl: for_line level", a.level, b.level);
+				check_bool("hl: for_line apply", a.apply, b.apply);
+				/* every byte column of the line: the caret cut */
+				for (int col = 0; col <= buf.line_length(ln); ++col) {
+					check_int("hl: level_at", indent_level_at_hl(hl, buf, ln, col),
+							  indent_level_at_offset(buf.text(), buf.line_start(ln) + col));
+				}
+			}
+			const std::vector<LineIndent> ra = indent_levels_for_range_hl(hl, buf, 0, lines - 1);
+			const std::vector<LineIndent> rb = indent_levels_for_range(buf.text(), 0, lines - 1);
+			check_int("hl: range size", (int)ra.size(), (int)rb.size());
+			for (size_t i = 0; i < ra.size() && i < rb.size(); ++i) {
+				check_int("hl: range level", ra[i].level, rb[i].level);
+				check_bool("hl: range apply", ra[i].apply, rb[i].apply);
+			}
+			const std::vector<LineIndent> sub = indent_levels_for_range_hl(hl, buf, 1, lines - 1);
+			check_int("hl: subrange size", (int)sub.size(), lines - 1);
+		}
+	}
+
 	printf("%s: %d checks, %d failures\n", gFails ? "FAIL" : "OK", gChecks, gFails);
 	return gFails ? 1 : 0;
 }

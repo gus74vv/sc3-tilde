@@ -17,14 +17,15 @@
  * is what the lexer and the regions consume. - Lines: a `\n` separates; the
  * document ends in an empty virtual line if the text ends in `\n` (same as
  * QTextDocument ⇒ `line_count()` is `count('\n') + 1`). The `\n` is NOT part of the
- * line (line_length excludes it). - The line index (start offsets) is cached and
- * invalidated on every edit; it is rebuilt lazily (O(n) per edit; with 1000 lines
- * it is unnoticeable and it avoids the cost of keeping a rope). - Selection =
+ * line (line_length excludes it). - The line index (start offsets) is kept
+ * incrementally by `splice_text` (suffix shift, O(lines)); only an edit that
+ * crosses a `\n` falls back to a lazy full rebuild. - Selection =
  * `anchor` (where it started) + `caret` (moving end), in any order. The selection
  * text is always the range [min, max). - Undo through full SNAPSHOTS with per-burst
  * coalescing (continuous typing and runs of ⌫/⌦ = a single step). Limit 50 levels.
- * A snapshot is `text + caret + anchor`; copying the whole text 50 times is
- * irrelevant for a patch document (and makes undo trivial to audit). - Any MOVEMENT
+ * An entry is the list of splices of the burst (pos + erased + inserted text)
+ * plus caret/anchor before and after; undo applies them in reverse, redo in
+ * order. - Any MOVEMENT
  * (arrows, Home/End, click) cuts the burst ⇒ undo does not eat the previous typing
  * on the other side of the document.
  */
@@ -170,10 +171,20 @@ class Buffer {
 	static bool is_word_byte(unsigned char c); /* [A-Za-z0-9_] */
 
   private:
-	struct State {
-		std::string text;
-		int caret;
-		int anchor;
+	/* One splice: replace `erased.size()` bytes at `pos` with `inserted`. */
+	struct Edit {
+		int pos;
+		std::string erased;
+		std::string inserted;
+	};
+	/* One undo step: the splices of a burst, in order, plus the caret/anchor
+	 * before the burst and after it. */
+	struct UndoEntry {
+		std::vector<Edit> edits;
+		int caretBefore;
+		int anchorBefore;
+		int caretAfter;
+		int anchorAfter;
 	};
 
 	/* What is being edited, for undo coalescing (the design notes "per burst"). */
@@ -181,10 +192,14 @@ class Buffer {
 
 	void ensure_lines() const;
 	void invalidate_lines();
-	void note_edit(RunTag tag); /* push del snapshot previo, salvo coalescing */
-	void finish_edit();
-	void push_state(const State &s);
-	void restore(const State &s);
+	void note_edit(RunTag tag); /* opens an undo entry, unless coalescing */
+	void finish_edit();         /* closes the open entry (records after-state) */
+	void push_entry(const UndoEntry &e);
+	/* Low-level splice: mutates mText and keeps mLineStarts incremental (or
+	 * marks it dirty when the edit crosses a '\n'). No undo recording. */
+	void apply_edit(int pos, int eraseLen, const std::string &inserted);
+	/* apply_edit + records the splice in the open undo entry, if any. */
+	void splice_text(int pos, int eraseLen, const std::string &inserted);
 	int clamp_offset(int offset) const; /* clamp + frontera de code point */
 	bool delete_selection_impl();       /* no undo step of its own (insert_text uses it) */
 	void set_caret_internal(int offset, bool extend);
@@ -201,9 +216,10 @@ class Buffer {
 
 	int mGoalCol; /* desired column for ↑/↓; -1 = recompute from the caret */
 
-	std::vector<State> mUndo;
-	std::vector<State> mRedo;
+	std::vector<UndoEntry> mUndo;
+	std::vector<UndoEntry> mRedo;
 	RunTag mRun;
+	bool mUndoOpen; /* an entry is open: splices are recorded until finish_edit */
 	bool mAutoClose;
 };
 

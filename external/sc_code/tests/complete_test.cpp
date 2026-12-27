@@ -116,6 +116,19 @@ int main(int argc, char **argv) {
 		check_str("  and it suggests the class", r.word, "SinOsc");
 	}
 
+	/* --- prefix_ok: the gate that keeps `sync` off below the threshold -------- */
+	{
+		printf("prefix_ok (sync gate)\n");
+		check_bool("2 letters below 3", Completer::prefix_ok("Si", 2, 3), false);
+		check_bool("3 letters at 3", Completer::prefix_ok("Sin", 3, 3), true);
+		check_bool("sigil counts toward the prefix", Completer::prefix_ok("~fr", 3, 3), true);
+		check_bool("empty token after a space", Completer::prefix_ok("x = ", 4, 1), false);
+		check_bool("empty token after a dot", Completer::prefix_ok("SinOsc.", 7, 3), false);
+		check_bool("min_prefix 0 always passes", Completer::prefix_ok("x = ", 4, 0), true);
+		check_bool("caret clamped past the end", Completer::prefix_ok("Sin", 99, 3), true);
+		check_bool("caret before the start", Completer::prefix_ok("Sin", -1, 1), false);
+	}
+
 	/* --- ranking -------------------------------------------------------------- */
 	{
 		printf("ranking\n");

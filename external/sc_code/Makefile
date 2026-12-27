@@ -150,10 +150,11 @@ $(B)/buffer_test: tests/buffer_test.cpp sc_buffer.cpp sc_buffer.h
 	@mkdir -p $(B)
 	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) tests/buffer_test.cpp sc_buffer.cpp -o $@
 
-# S3: indentation = port of the IDE engine (needs the lexer, not the buffer).
+# S3: indentation = port of the IDE engine (needs the lexer; the *_hl queries
+# also need the buffer and the highlight cache).
 $(B)/indent_test: tests/indent_test.cpp sc_indent.cpp sc_indent.h $(CORE_SRC) $(CORE_HDR)
 	@mkdir -p $(B)
-	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) tests/indent_test.cpp sc_indent.cpp sc_lexer.cpp -o $@
+	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) tests/indent_test.cpp sc_indent.cpp sc_lexer.cpp sc_buffer.cpp sc_highlight.cpp sc_theme.cpp -o $@
 
 # S5 (brought forward): vertical scroll = pure geometry, no buffer, no lexer.
 $(B)/scroll_test: tests/scroll_test.cpp sc_scroll.cpp sc_scroll.h

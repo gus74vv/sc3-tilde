@@ -209,6 +209,7 @@ typedef struct _sc_code {
 	long index_mtime;           /* stamp of the dump as last read */
 	long long index_size;
 	long index_warned;          /* the "never generated" notice goes once per object */
+	double index_check_ms;      /* last sc_code_index_refresh stat (0 = never; 1 Hz throttle) */
 
 	/* --- S6c step 2b: the bottom bar ------------------------------ */
 	long callaid;               /* 1 = reserved bar with the signature (default 1) */	double bar_h;               /* bar height in px (0 = no bar, from sc_code_bar_height) */
@@ -650,13 +651,17 @@ static void sc_code_index_msg(t_sc_code *x, t_symbol *s, long argc, t_atom *argv
 }
 
 /* S6c step 2b: the dump is read HERE, not by the message above (sclang writes it
- * asynchronously and nothing in `sc_code` waits for it). The stamp is `stat`ed on every
- * paint — two syscalls, cheaper than a timer and it can never leave the bar stale —
- * and the 1,16 MB file is parsed ONLY when mtime/size changed (once per regeneration,
+ * asynchronously and nothing in `sc_code` waits for it). The stamp is `stat`ed at most
+ * once per second (throttled by index_check_ms, shared by paint / completion) and the
+ * 1,16 MB file is parsed ONLY when mtime/size changed (once per regeneration,
  * `@callaid 0` costs nothing: no stat, no bar. */
 static void sc_code_index_refresh(t_sc_code *x) {
 	if (!x->callaid || !x->index)
 		return;
+	const double now = sc_code_now_ms();
+	if (x->index_check_ms > 0. && now - x->index_check_ms < 1000.)
+		return; /* < 1 Hz: no stat */
+	x->index_check_ms = now;
 	const std::string path = sc_code_index_path(x);
 	if (path.empty())
 		return;
@@ -1283,6 +1288,7 @@ static t_sc_code *sc_code_new(t_symbol *s, long argc, t_atom *argv) {
 	x->index_mtime = 0;
 	x->index_size = -1;
 	x->index_warned = 0;
+	x->index_check_ms = 0.;
 	x->completer = new sc_code::Completer();
 	x->compl_open = 0;
 	x->compl_cycle = 0;
@@ -1561,7 +1567,9 @@ static void sc_code_caret_visible(t_sc_code *x) {
  * caret visible. Cheap: `invalidate_from` is O(1) and the relexing is lazy. */
 static void sc_code_after_key(t_sc_code *x, int line_before) {
 	const int line_after = x->buf->line_of_offset(x->buf->caret());
-	x->hl.invalidate_from(line_before < line_after ? line_before : line_after);
+	const int first = line_before < line_after ? line_before : line_after;
+	x->hl.invalidate_from(first);
+	x->wraps.invalidate_from(first);
 	sc_code_caret_visible(x);
 }
 
@@ -1679,6 +1687,14 @@ static bool sc_code_compl_refresh(t_sc_code *x, int cycle, int min_prefix) {
 		} else {
 			x->completer->clear_external();
 		}
+	}
+	/* Below the threshold there is nothing to suggest (`suggest` would say so
+	 * anyway): do not pay the full document scan of `sync` for it. The pool
+	 * stays stale until a keystroke reaches `min_prefix`, which is when it
+	 * matters. */
+	if (!sc_code::Completer::prefix_ok(text, x->buf->caret(), min_prefix)) {
+		sc_code_compl_close(x);
+		return false;
 	}
 	x->completer->sync(text, x->buf->revision());
 
@@ -2353,7 +2369,8 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 			/* Autoindent with the IDE engine (`sc_indent` port): the level comes from
 			 * the nesting of the line up to the caret, with the IDE rules (a `(` in
 			 * column 0 does not add a level, etc. — see sc_indent.h). */
-			const int level = sc_code::indent_level_at_offset(buf.text(), buf.caret());
+			const int level = sc_code::indent_level_at_hl(
+				x->hl, buf, buf.line_of_offset(buf.caret()), buf.col_of_offset(buf.caret()));
 			buf.insert_newline(sc_code::indent_string(level, (int)x->tabwidth));
 			break;
 		}
@@ -2483,7 +2500,7 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 				buf.outdent_range(first, last, (int)x->tabwidth);
 			} else {
 				const std::vector<sc_code::LineIndent> levels =
-					sc_code::indent_levels_for_range(buf.text(), first, last);
+					sc_code::indent_levels_for_range_hl(x->hl, buf, first, last);
 				std::vector<std::string> indents;
 				for (size_t i = 0; i < levels.size(); ++i) {
 					if (levels[i].apply) {
@@ -2540,7 +2557,7 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 			const int line = buf.line_of_offset(buf.caret());
 			/* Port of insertMatchingTokens L400 with the indent() exceptions
 			 * (multi-line comment / start of comment ⇒ no reindent). */
-			const sc_code::LineIndent li = sc_code::indent_for_line_at_offset(buf.text(), buf.caret());
+			const sc_code::LineIndent li = sc_code::indent_for_line_hl(x->hl, buf, line);
 			if (li.apply)
 				buf.reindent_line(line, sc_code::indent_string(li.level, (int)x->tabwidth));
 		}

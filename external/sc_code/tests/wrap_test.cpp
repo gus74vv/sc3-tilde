@@ -245,6 +245,47 @@ static void test_integration() {
 	check_int("cell 13 lands on row 1", c.row_of_line_cell(0, buf.display_col_of_offset(off)), 1);
 }
 
+/* Incremental relayout: with a hint, only the suffix is redone; without one,
+ * ensure falls back to a full relayout and still ends up correct. */
+static void test_incremental() {
+	printf("WrapCache: incremental relayout from the first edited line\n");
+	Buffer buf("uno\ndos\ntres cuatro cinco\n");
+	WrapCache c;
+	c.ensure(buf, 10);
+	check_int("initial: 4 lines", c.line_count(), 4);
+	check_int("initial: first_row(1) = 1", c.first_row(1), 1);
+	check_int("initial: first_row(2) = 2", c.first_row(2), 2);
+	check_int("initial: 5 rows", c.row_count(), 5);
+
+	/* Edit line 1 ("dos" -> "dos dos dos dos"): it now takes 2 rows. The
+	 * hint says line 1 changed, so lines 0 keeps its layout and the suffix
+	 * is recomputed. */
+	buf.set_caret(buf.line_start(1) + 3);
+	buf.insert_text(" dos dos dos");
+	c.invalidate_from(1);
+	c.ensure(buf, 10);
+	check_int("after edit: line 0 untouched", c.first_row(1), 1);
+	check_int("after edit: line 2 shifted by the extra row", c.first_row(2), 3);
+	check_int("after edit: 6 rows", c.row_count(), 6);
+
+	/* No hint: an edit on line 0 without invalidate_from must still end up
+	 * correct (full relayout fallback). */
+	buf.set_caret(0);
+	buf.insert_text("mucho mas texto aqui");
+	c.ensure(buf, 10);
+	check_int("no hint: line 1 starts after line 0's rows", c.first_row(1), 3);
+	check_int("no hint: 8 rows", c.row_count(), 8);
+
+	/* Split a line: the line count grows and the suffix shifts by one. */
+	buf.set_caret(buf.line_start(2) + 3);
+	buf.insert_text("\n");
+	c.invalidate_from(2);
+	c.ensure(buf, 10);
+	check_int("split: 5 lines", c.line_count(), 5);
+	check_int("split: line 3 starts right after line 2", c.first_row(3), c.first_row(2) + 1);
+	check_int("split: 9 rows", c.row_count(), 9);
+}
+
 int main(int argc, char **argv) {
 	for (int i = 1; i < argc; ++i)
 		if (!strcmp(argv[i], "-v"))
@@ -256,6 +297,7 @@ int main(int argc, char **argv) {
 	test_utf8();
 	test_cache();
 	test_reflow();
+	test_incremental();
 	test_integration();
 
 	printf("%s: %d checks, %d failures\n", gFails ? "FAIL" : "OK", gChecks, gFails);

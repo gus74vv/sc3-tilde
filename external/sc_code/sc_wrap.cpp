@@ -104,6 +104,19 @@ void WrapCache::reset() {
 	mCols = 0;
 	mRevision = -1;
 	mValid = false;
+	mDirtyFrom = 0;
+	mDirtyRev = -1;
+}
+
+void WrapCache::invalidate_from(int line) {
+	if (line < 0)
+		line = 0;
+	if (mDirtyRev != -2) {
+		mDirtyFrom = line;
+		mDirtyRev = -2; /* pending: binds to the revision the next ensure sees */
+	} else if (line < mDirtyFrom) {
+		mDirtyFrom = line;
+	}
 }
 
 void WrapCache::ensure(const Buffer &buf, int cols) {
@@ -114,11 +127,25 @@ void WrapCache::ensure(const Buffer &buf, int cols) {
 	if (mValid && cols == mCols && rev == mRevision && (int)mLines.size() == lines)
 		return;
 
+	/* Incremental start: only when the width is unchanged and a hint arrived
+	 * for this edit generation. Lines before `from` are byte-identical, so
+	 * their `LineWrap` and the start row of `from` still hold. */
+	int from = 0;
+	if (mValid && cols == mCols && rev != mRevision && mDirtyRev == -2) {
+		from = mDirtyFrom;
+		if (from < 0)
+			from = 0;
+		if (from > lines)
+			from = lines;
+		if (from > 0 && (int)mFirstRow.size() <= from)
+			from = 0; /* the cache does not cover it: full relayout */
+	}
+
 	mLines.resize((size_t)lines);
 	mFirstRow.resize((size_t)lines + 1);
 	const std::string &text = buf.text();
-	int row = 0;
-	for (int i = 0; i < lines; ++i) {
+	int row = from > 0 ? mFirstRow[(size_t)from] : 0;
+	for (int i = from; i < lines; ++i) {
 		const int ls = buf.line_start(i);
 		mLines[(size_t)i].layout(text.data() + ls, buf.line_length(i), cols);
 		mFirstRow[(size_t)i] = row;
@@ -129,6 +156,8 @@ void WrapCache::ensure(const Buffer &buf, int cols) {
 	mCols = cols;
 	mRevision = rev;
 	mValid = true;
+	mDirtyFrom = lines;
+	mDirtyRev = -1;
 }
 
 const LineWrap &WrapCache::wrap(int line) const {

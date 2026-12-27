@@ -730,6 +730,43 @@ int main(int argc, char **argv) {
 		check_int("revision: set_text sube 1", b.revision(), r1 + 4);
 	}
 
+	/* --- P1-7: incremental line index + undo by diffs ----------------------- */
+	{
+		Buffer b("aa\nbb\ncc");
+		b.set_caret(1);
+		b.insert_char('X');
+		check_str("P1-7: insert shifts the suffix", b.text(), "aXa\nbb\ncc");
+		check_int("P1-7: line_start(1) shifted", b.line_start(1), 4);
+		check_int("P1-7: line_start(2) shifted", b.line_start(2), 7);
+		check_int("P1-7: line_count unchanged", b.line_count(), 3);
+		b.backspace();
+		check_str("P1-7: backspace restores", b.text(), "aa\nbb\ncc");
+		check_int("P1-7: line_start(2) restored", b.line_start(2), 6);
+		b.insert_newline("");
+		check_int("P1-7: newline splits the line", b.line_count(), 4);
+		check_int("P1-7: line_start(2) after split", b.line_start(2), 4);
+		b.undo();
+		check_str("P1-7: undo of the split", b.text(), "aa\nbb\ncc");
+	}
+	{
+		/* wrap + reindent_range are multi-splice undo steps: the diffs must
+		 * replay in reverse/forward order, not from a snapshot. */
+		Buffer b("  aa\n  bb");
+		b.set_auto_close(true);
+		b.set_selection(2, 4);
+		b.insert_char('(');
+		check_str("P1-7: wrap", b.text(), "  (aa)\n  bb");
+		check_bool("P1-7: undo wrap", b.undo(), true);
+		check_str("P1-7: wrap undone", b.text(), "  aa\n  bb");
+		b.set_caret(0);
+		b.reindent_range(0, 1, {"", ""});
+		check_str("P1-7: reindent_range", b.text(), "aa\nbb");
+		check_bool("P1-7: undo reindent_range", b.undo(), true);
+		check_str("P1-7: reindent_range undone", b.text(), "  aa\n  bb");
+		check_bool("P1-7: redo reindent_range", b.redo(), true);
+		check_str("P1-7: reindent_range redone", b.text(), "aa\nbb");
+	}
+
 	printf("%s: %d checks, %d failures\n", gFails ? "FAIL" : "OK", gChecks, gFails);
 	return gFails ? 1 : 0;
 }
