@@ -118,7 +118,7 @@
  * off). 0.9.13: `@theme <name>` with 7 presets — One Dark is the
  * factory palette and the menu of the Inspector is built from the table — plus the
  * individual colors still working as overrides. */
-#define SC_CODE_VERSION "0.9.15"
+#define SC_CODE_VERSION "0.10.0"
 
 /* The palette is an ATTRIBUTE per token group (S5b): the factory values live in
  * the CLASS_ATTR_DEFAULT of ext_main, not here. Only the colors that are not
