@@ -362,6 +362,8 @@ static void sc_code_blink_cancel(t_sc_code *x) {
 /* true if there is a usable @file (the empty attribute means "no file"). */
 static bool sc_code_has_file(t_sc_code *x) { return x->filename && x->filename->s_name[0]; }
 
+static void sc_code_text_changed(t_sc_code *x); /* defined below */
+
 /* Loads a `.scd` into the buffer: it is a LOAD, not an edit ⇒ it resets undo, caret
  * and scroll. On failure it does not touch the document (whatever was there stays).
  * Used by `@file` (autoload) and the context menu (Load from File…). */
@@ -383,6 +385,7 @@ static bool sc_code_load_from_path(t_sc_code *x, const char *path) {
 		return false;
 	}
 	x->buf->set_text(text);
+	sc_code_text_changed(x);
 	x->hl.reset();
 	x->wraps.reset(); /* S5e: the wrap is redone with the new document */
 	sc_code_blink_cancel(x);
@@ -440,6 +443,20 @@ static void sc_code_autowrite_tick(t_sc_code *x) { sc_code_write_file(x); }
 /* Defined further down (leaves the caret visible and triggers the `@file`
  * autowrite). */
 static void sc_code_after_key(t_sc_code *x, int line_before);
+
+/* Marks the patcher modified when the text really changed (length check:
+ * moving the caret must not dirty it). `object_attr_touch` does not do this:
+ * the text lives in the `jsave` dictionary, not in an attribute. */
+static void sc_code_text_changed(t_sc_code *x)
+{
+	if (((t_jbox *)x)->b_patcher)
+		jpatcher_set_dirty(((t_jbox *)x)->b_patcher, 1);
+}
+static void sc_code_text_changed_if(t_sc_code *x, int len_before)
+{
+	if (x->buf->length() != len_before)
+		sc_code_text_changed(x);
+}
 
 /* `~` ⇒ $HOME and one pair of surrounding quotes (`'…'` or `"…"`) removed; the rest
  * is used as is (absolute, or relative to the Max cwd). The quotes are the ones a
@@ -587,6 +604,7 @@ static void sc_code_snip_expand(t_sc_code *x, const sc_code::EvalSpan &span, con
 	if (!x->buf->insert_text(*body)) /* replaces the selection: one undo step */
 		return;
 	sc_code_after_key(x, line_before);
+	sc_code_text_changed_if(x, len_before);
 	if (x->autowrite && x->buf->length() != len_before)
 		sc_code_autowrite_poke(x);
 	/* `post()` (not `object_post()`): no "sc_code:" prefix, so it reads like the sclang
@@ -988,8 +1006,10 @@ static void sc_code_insert_drop(t_sc_code *x, const std::vector<std::string> &na
 		return;
 
 	const int line_before = x->buf->line_of_offset(x->buf->caret());
+	const int len_before = x->buf->length();
 	x->buf->insert_text(text); /* replaces the selection: one undo step */
 	sc_code_after_key(x, line_before);
+	sc_code_text_changed_if(x, len_before);
 	if (x->autowrite)
 		sc_code_autowrite_poke(x);
 	jbox_redraw(&x->j_box);
@@ -1794,6 +1814,7 @@ static void sc_code_compl_accept(t_sc_code *x) {
 	if (!x->buf->insert_text(word))
 		return;
 	sc_code_after_key(x, line_before);
+	sc_code_text_changed_if(x, len);
 	if (x->autowrite && x->buf->length() != len)
 		sc_code_autowrite_poke(x);
 	jbox_redraw(&x->j_box);
@@ -1825,7 +1846,10 @@ static bool sc_code_arg_label(t_sc_code *x) {
 	/* A space after the comma when the user went straight from `,` to Tab (`440,` ⇒
 	 * `440, phase: `); if a space is already there it is not doubled. */
 	const bool after_comma = caret > 0 && text[(size_t)caret - 1] == ',';
-	return x->buf->insert_text((after_comma ? " " : "") + sig->args[(size_t)cc.arg] + ": ");
+	const bool ok = x->buf->insert_text((after_comma ? " " : "") + sig->args[(size_t)cc.arg] + ": ");
+	if (ok)
+		sc_code_text_changed(x);
+	return ok;
 }
 
 /* S6c: height of the RESERVED bar. 0 with `@callaid 0` (the text gets the whole box
@@ -2328,6 +2352,7 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 	 * a letter is its ASCII and without ⌘ it has to remain printable text. */
 	if (cmd && sc_code_command_key(x, keycode, shift)) {
 		sc_code_after_key(x, line_before);
+		sc_code_text_changed_if(x, len_before);
 		jbox_redraw(&x->j_box);
 		return 1;
 	}
@@ -2372,7 +2397,8 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 	const bool slash_key = (keycode == K_SLASH || textcharacter == '/');
 	const bool panic_key = (keycode == K_PERIOD && (cmd || ctrl)) || (slash_key && cmd);
 	if (panic_key) {
-		object_post((t_object *)x, "panic");
+		/* No object_post here: sc3~ posts the panic line itself when it
+		 * receives the outlet message (double post otherwise). */
 		outlet_anything(x->out_eval, gensym("panic"), 0, NULL);
 		return 1;
 	}
@@ -2604,6 +2630,7 @@ static long sc_code_key(t_sc_code *x, t_object *patcherview, long keycode, long 
 	 * usable with documents taller than the box (typing, arrows, ⌘↑/↓,
 	 * PageUp/Down…). */
 	sc_code_after_key(x, line_before);
+	sc_code_text_changed_if(x, len_before);
 	if (x->autowrite && buf.length() != len_before)
 		sc_code_autowrite_poke(x);
 
@@ -2744,6 +2771,7 @@ static void sc_code_menu_load(t_sc_code *x) {
 
 static void sc_code_menu_action(t_sc_code *x, int item) {
 	const int line_before = x->buf->line_of_offset(x->buf->caret());
+	const int len_before = x->buf->length();
 	sc_code::Buffer &buf = *x->buf;
 	const bool ro = x->readonly != 0;
 	switch (item) {
@@ -2787,6 +2815,7 @@ static void sc_code_menu_action(t_sc_code *x, int item) {
 		return;
 	}
 	sc_code_after_key(x, line_before); /* invalida highlight / autowrite / redraw */
+	sc_code_text_changed_if(x, len_before);
 	jbox_redraw(&x->j_box);
 }
 
