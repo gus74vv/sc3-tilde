@@ -5,6 +5,10 @@ Two Max externals that bring the SuperCollider engine and an SC-style code edito
 Max patch. The engine runs inside Max's process, so a patch does not depend on anything
 else running on the machine:
 
+> **Note:** a successor is in development: [scmax-tilde](https://github.com/gus74vv/scmax-tilde)
+> merges `sc3~` and `sc_code` into a single `scmax~` object. It is a pre-release
+> (0.2.0); `sc3-tilde` remains the stable, maintained release.
+
 | object | version | what it is |
 |---|---|---|
 | `sc3~` | 0.16.5 | Runs **sclang + scsynth in-process** inside Max. You send it SuperCollider code; the audio lands on Max's own audio buses, so it can be patched, mixed and processed like any other Max signal. |
