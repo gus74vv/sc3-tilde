@@ -42,6 +42,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h> /* strncasecmp (blinkmode) */
 #include <string>
 #include <sys/stat.h>
 
@@ -193,7 +194,9 @@ typedef struct _sc_code {
 
 	/* --- S5e: evaluation blink -------------------------------------------- */
 	long evalblink;             /* 1 = blink del bloque evaluado (default 1) */
-	long blinkduration;         /* blink ms (default 500, the IDE uses 600) */
+	long blinkduration;         /* blink ms: pulse spacing in flash, fade length in fade (default 150) */
+	t_symbol *blinkmode;        /* @blinkmode: "flash" (default) or "fade" */
+	long blinkrepeats;          /* @blinkrepeats: flashes in flash mode (default 3) */
 	t_jrgba blinkcolor;         /* color del blink (RGBA, atributo) */
 	t_clock *blink_clock;       /* repaints the fade (500 ms in 25 ms steps) */
 	sc_code::Blink blink_state; /* rango + reloj del blink (sc_blink.h, headless) */
@@ -243,12 +246,33 @@ static double sc_code_now_ms() {
 
 /* --- S5e: blink of the evaluated block --------------------------------------- */
 
+/* --- @blinkmode: "flash" (default, scnvim-style) or "fade" (IDE InCubic) ---
+ * The Blink state stays the fade one; flash is computed at paint/tick time
+ * from its duration, which in flash mode is the pulse spacing. */
+static bool sc_code_blink_is_flash(t_sc_code *x) {
+	if (!x->blinkmode)
+		return false;
+	const char *s = x->blinkmode->s_name;
+	if (std::strlen(s) != 5)
+		return false;
+	return !strncasecmp(s, "flash", 5);
+}
+static double sc_code_blink_alpha(t_sc_code *x, double now) {
+	if (!sc_code_blink_is_flash(x))
+		return x->blink_state.alpha(now);
+	return sc_code::blink_flash_alpha(x->blink_state.duration(), x->blinkrepeats,
+	                                  x->blink_state.elapsed(now));
+}
+
 /* One fade tick: when the blink clock says it is over (500 ms), it turns off and
  * repaints one last time without the background. In the meantime it repaints with
  * whatever alpha applies; paint is cheap (only visible rows). */
 static void sc_code_blink_tick(t_sc_code *x) {
 	const double now = sc_code_now_ms();
-	if (x->blink_state.expired(now))
+	if (sc_code_blink_is_flash(x)
+	        ? x->blink_state.elapsed(now) >=
+	              sc_code::blink_flash_total(x->blink_state.duration(), x->blinkrepeats)
+	        : x->blink_state.expired(now))
 		x->blink_state.stop();
 	jbox_redraw(&x->j_box);
 	if (x->blink_state.active() && x->blink_clock)
@@ -1224,7 +1248,12 @@ C74_EXPORT void ext_main(void *r) {
 
 	CLASS_ATTR_LONG(c, "blinkduration", 0, t_sc_code, blinkduration);
 	CLASS_ATTR_ACCESSORS(c, "blinkduration", NULL, (method)sc_code_set_blinkduration);
-	CLASS_ATTR_DEFAULT_SAVE(c, "blinkduration", 0, "500");
+	CLASS_ATTR_DEFAULT_SAVE(c, "blinkduration", 0, "150");
+	CLASS_ATTR_SYM(c, "blinkmode", 0, t_sc_code, blinkmode);
+	CLASS_ATTR_DEFAULT_SAVE(c, "blinkmode", 0, "flash");
+	CLASS_ATTR_ENUM(c, "blinkmode", 0, "fade flash");
+	CLASS_ATTR_LONG(c, "blinkrepeats", 0, t_sc_code, blinkrepeats);
+	CLASS_ATTR_DEFAULT_SAVE(c, "blinkrepeats", 0, "3");
 
 	CLASS_ATTR_RGBA(c, "blinkcolor", 0, t_sc_code, blinkcolor);
 	CLASS_ATTR_DEFAULT_SAVE_PAINT(c, "blinkcolor", 0, SC_THEME_ONEDARK_BLINK);
@@ -1310,7 +1339,9 @@ static t_sc_code *sc_code_new(t_symbol *s, long argc, t_atom *argv) {
 	x->wrap = 1;
 	x->text_cols = 0;
 	x->evalblink = 1;
-	x->blinkduration = (long)sc_code::Blink::kDefaultDuration;
+	x->blinkduration = 150; /* factory default: flash, 3 pulses spaced 150 ms */
+	x->blinkmode = gensym("flash"); /* @blinkmode: flash | fade */
+	x->blinkrepeats = 3; /* @blinkrepeats: flashes in flash mode */
 	x->blink_clock = clock_new(x, (method)sc_code_blink_tick);
 	/* `object_alloc` returns zeroed memory and the C++ members (wrap vectors,
 	 * blink state) rely on that; they are still set explicitly, like `x->scroll =
@@ -2032,7 +2063,7 @@ static void sc_code_paint(t_sc_code *x, t_object *view) {
 	 * the fade marks (500 ms, sc_blink). It goes after the selection so that it shows
 	 * even when the evaluated block is the selection. */
 	if (x->blink_state.active()) {
-		const double a = x->blink_state.alpha(sc_code_now_ms());
+		const double a = sc_code_blink_alpha(x, sc_code_now_ms());
 		/* The offsets are clamped to the current document: the range was computed at eval
 		 * time and the text may have shrunk during these 500 ms (no garbage must be
 		 * drawn). */

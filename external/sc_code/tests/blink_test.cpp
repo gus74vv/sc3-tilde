@@ -132,6 +132,27 @@ int main(int argc, char **argv) {
 	Blink zeroed = Blink();
 	check_dbl("freshly built Blink(): 500 ms", zeroed.duration(), 500.);
 
+	printf("Blink: flash (scnvim-style, @blinkmode flash)\n");
+	/* Defaults: 150 ms spacing, 3 pulses of 50 ms: ON at [0,50), [150,200),
+	 * [300,350); the whole flash lasts 350 ms. */
+	check_dbl("flash 150/3: total = 2*150 + 50", blink_flash_total(150., 3), 350.);
+	check_dbl("flash: t=0 on", blink_flash_alpha(150., 3, 0.), 1.);
+	check_dbl("flash: t=49 on", blink_flash_alpha(150., 3, 49.), 1.);
+	check_dbl("flash: t=50 off", blink_flash_alpha(150., 3, 50.), 0.);
+	check_dbl("flash: t=149 off", blink_flash_alpha(150., 3, 149.), 0.);
+	check_dbl("flash: t=150 on (2nd pulse)", blink_flash_alpha(150., 3, 150.), 1.);
+	check_dbl("flash: t=200 off", blink_flash_alpha(150., 3, 200.), 0.);
+	check_dbl("flash: t=300 on (3rd pulse)", blink_flash_alpha(150., 3, 300.), 1.);
+	check_dbl("flash: t=349 on", blink_flash_alpha(150., 3, 349.), 1.);
+	check_dbl("flash: t=350 off (finished)", blink_flash_alpha(150., 3, 350.), 0.);
+	check_dbl("flash: t=1000 still off", blink_flash_alpha(150., 3, 1000.), 0.);
+	check_dbl("flash: negative elapsed off", blink_flash_alpha(150., 3, -1.), 0.);
+	check_dbl("flash: 1 repeat = one pulse", blink_flash_total(200., 1), 200.);
+	check_dbl("flash: repeats 0 clamps to 1", blink_flash_total(200., 0), 200.);
+	check_dbl("flash: repeats 99 clamps to 16", blink_flash_total(160., 99), 15. * 160. + 10.);
+	check_dbl("flash: duration 0 => total 0", blink_flash_total(0., 3), 0.);
+	check_dbl("flash: duration 0 => alpha 0", blink_flash_alpha(0., 3, 0.), 0.);
+
 	printf("%s: %d checks, %d failures\n", gFails ? "FAIL" : "OK", gChecks, gFails);
 	return gFails ? 1 : 0;
 }
