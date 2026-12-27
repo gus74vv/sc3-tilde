@@ -7,12 +7,16 @@
 
 sc3_make_flags("${CMAKE_CURRENT_SOURCE_DIR}" Makefile)
 
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/bundle/Info.plist.in" _sc_code_plist)
+# configure_file (not file(WRITE)): only touch the output when the content
+# changes, or the next build re-copies the plist into the bundle without
+# re-running the POST_BUILD seal and Max rejects it as "system security
+# policy" (see external/CMakeLists.txt).
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/sc_code.cpp" _sc_code_ver_line
      REGEX "^#define SC_CODE_VERSION ")
 string(REGEX REPLACE ".*\"(.*)\".*" "\\1" SC_CODE_VERSION "${_sc_code_ver_line}")
-string(REPLACE "@VERSION@" "${SC_CODE_VERSION}" _sc_code_plist "${_sc_code_plist}")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/Info.plist" "${_sc_code_plist}")
+set(VERSION "${SC_CODE_VERSION}")
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/bundle/Info.plist.in"
+               "${CMAKE_CURRENT_BINARY_DIR}/Info.plist" @ONLY)
 
 # jbox_new() reads dozens of static t_symbol* filled in by jpatcher_syms_init():
 # the SDK's jpatcher_syms.c has to be compiled INTO the bundle and called from

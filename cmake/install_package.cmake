@@ -28,4 +28,13 @@ if(EXISTS "${_dest}")
 endif()
 file(MAKE_DIRECTORY "${_dest}")
 file(COPY "${STAGE}/" DESTINATION "${_dest}")
+
+# The installed copy is what Max loads: prove its seal survived the copy.
+foreach(_mxo "sc3~.mxo" "sc_code.mxo")
+  execute_process(COMMAND codesign --verify --strict "${_dest}/externals/${_mxo}"
+                  RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_QUIET)
+  if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "install_package: codesign --verify --strict failed on ${_mxo}")
+  endif()
+endforeach()
 message(STATUS "installed ${_dest} (restart Max)")

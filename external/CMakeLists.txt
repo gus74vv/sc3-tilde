@@ -19,10 +19,13 @@ add_custom_target(sc3_sndfile
   VERBATIM)
 
 # Info.plist: @VERSION@ is ours, CMake only knows MACOSX_BUNDLE_* keys, so it is
-# substituted here and handed over already final.
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in" _sc3_plist)
-string(REPLACE "@VERSION@" "${SC3_TILDE_VERSION}" _sc3_plist "${_sc3_plist}")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/Info.plist" "${_sc3_plist}")
+# substituted here and handed over already final. configure_file (not file(WRITE))
+# only touches the output when the content changes: a rewritten plist makes the
+# next build re-copy it into the bundle without re-running the POST_BUILD seal,
+# and Max rejects the stale seal as "system security policy".
+set(VERSION "${SC3_TILDE_VERSION}")
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
+               "${CMAKE_CURRENT_BINARY_DIR}/Info.plist" @ONLY)
 
 add_library(sc3_tilde MODULE sc3_tilde.cpp Sc3Engine.cpp)
 add_dependencies(sc3_tilde sc3_sndfile)

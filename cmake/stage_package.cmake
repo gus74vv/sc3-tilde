@@ -33,6 +33,28 @@ file(MAKE_DIRECTORY
 # The .mxo are sealed bundles: copy the directory as-is, never rebuild the layout.
 file(COPY "${SC3_MXO}" DESTINATION "${SC3_PKG_STAGE}/externals")
 file(COPY "${SC_CODE_MXO}" DESTINATION "${SC3_PKG_STAGE}/externals")
+
+# Seal the staged copies and prove the seal, whatever state the build left the
+# originals in: an incremental build can re-copy Info.plist into a bundle
+# without re-running the POST_BUILD sign (the generated plist is rewritten on
+# every configure), and Max rejects the stale seal with "cannot be loaded due
+# to system security policy". Re-signing the staged copy makes the artifact
+# Max loads sealed by construction, for `package`, `install-package` and the
+# release zip alike.
+foreach(_mxo "sc3~.mxo" "sc_code.mxo")
+  execute_process(COMMAND codesign --force --deep --sign -
+                  "${SC3_PKG_STAGE}/externals/${_mxo}"
+                  RESULT_VARIABLE _seal_rc OUTPUT_QUIET ERROR_QUIET)
+  if(NOT _seal_rc EQUAL 0)
+    message(FATAL_ERROR "stage_package: codesign failed on ${_mxo}")
+  endif()
+  execute_process(COMMAND codesign --verify --strict
+                  "${SC3_PKG_STAGE}/externals/${_mxo}"
+                  RESULT_VARIABLE _verify_rc OUTPUT_QUIET ERROR_QUIET)
+  if(NOT _verify_rc EQUAL 0)
+    message(FATAL_ERROR "stage_package: codesign --verify --strict failed on ${_mxo}")
+  endif()
+endforeach()
 file(COPY "${SC3_PKG_METADATA}" DESTINATION "${SC3_PKG_STAGE}")
 file(COPY "${ROOT}/LICENSE" DESTINATION "${SC3_PKG_STAGE}")
 file(COPY "${ROOT}/licenses" DESTINATION "${SC3_PKG_STAGE}")
