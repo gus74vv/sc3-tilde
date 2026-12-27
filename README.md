@@ -489,6 +489,10 @@ order and the `nm -m` symbol check are items of that same list. They were ported
 reimplementing them in this tree, with his authorship on the commits that carry his code
 and text.
 
+## See also
+
+* [**mx-code**](https://github.com/shakfu/mx-code) by Shakfu — a general editor library for Max language implementations, inspired by `sc_code`: one editor, specialized per language by an adapter, with tree-sitter syntax highlighting and REPL support. **Recommended** if you build language-specific editors for Max.
+
 ## License
 
 GPL-3.0-only — see [LICENSE](LICENSE). The engine links SuperCollider's statics
