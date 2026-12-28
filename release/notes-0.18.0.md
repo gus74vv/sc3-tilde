@@ -3,24 +3,30 @@
 ### Added
 
 - `@postraw 0/1`: when set, an extra outlet after `post` emits the post
-  line as a plain message, with the marker stripped (no `post:`/`sc3~:`
-  prefix, no `anything` selector). The `post` outlet is unchanged.
+  line as a plain message (no `anything` selector) with the marker
+  stripped, so `postln` data can be routed to other Max objects without
+  `[route]`/`[regexp]`. The `post` outlet is unchanged.
 - `info` reports `dsp64: blocks` for the history decision.
 - `sc_code`: context-menu **Regenerate index** — emits the index
   generator through the `eval` outlet; the editor reloads the dump when
   its `mtime`/`size` changes.
 
-### Changed
+### Changed (optimization pass — audio history path)
 
-- History ring: one write per bus per block (wrap handled in
-  `pullChunk`), reusing the previous block's ring position, and lazy
-  zeroing of untouched buses on the first block after a reset. The
-  `histFrames` decision tracks the maximum cursor lag since the last
-  reset, ignoring unreset cursors.
+- The history ring writes one copy per bus per block (the previous
+  double write is gone); `pullChunk` reads windows that cross the
+  history boundary in two segments, reusing the previous block's ring
+  position.
+- Lazy-zero for untouched buses: untouched buses are no longer zeroed
+  on the first block after a reset, and the ring emits silence for
+  invalid blocks instead of stale data.
+- The `histFrames` decision tracks the maximum cursor lag observed
+  since the last reset; unreset cursors are ignored, since their lag
+  is stream age, not drift.
 
 ### Fixed
 
-- `sc_code`: completion populates its pool on the first keystroke
-  (class names were missing until a dot was typed and deleted).
+- `sc_code`: completion pool is populated on the first keystroke (class
+  names were missing until a dot was typed and deleted).
 
 No breaking changes.
