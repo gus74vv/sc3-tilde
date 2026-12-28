@@ -625,17 +625,19 @@ struct Sc3Engine::Impl {
 
 	// --- 3.5: multiple instances (buses) -----------------------------------
 	// A single stream rendered by the World; each instance (Sc3AudioCursor) reads
-	// its window. "hist" is a per-bus ring with DOUBLE WRITE (the block is also
-	// written histFrames further ahead) so that any window of up to histFrames
-	// samples is contiguous; histFrames is a multiple of blockLength. Buses no
-	// UGen touched in the block are stored as silence (mAudioBusTouched ==
-	// mBufCounter): without that check, a bus whose writer disappeared keeps the
-	// previous block and the object would repeat the last 64 frames (hum/DC).
+	// its window. "hist" is a per-bus ring with one copy per bus per block.
+	// Buses no UGen touched in the block are NOT written (lazy-zero):
+	// histValid marks which block slots hold real data, and pullChunk emits
+	// silence for the rest, so a bus whose writer disappeared does not repeat
+	// the previous block (hum/DC). histFrames is a multiple of blockLength.
 	std::vector<float> hist; // served × 2 × histFrames
 	long histFrames = 0;
+	long histBlockLen = 0; // blockLength at setupHistory (histFrames is a multiple)
+	std::vector<uint8_t> histValid; // served × (histFrames / histBlockLen) block ring
 	long served = 0;
 	std::atomic<uint64_t> rendered {0};
 	std::atomic<long> underruns {0};
+	std::atomic<long> maxLag {0}; // max (rendered - pos) seen by pullChunk, samples (diagnostics)
 	std::mutex copyMtx; // hist: written by the render, read by the cursors
 	Sc3AudioCursor renderCursor; // the renderBlock() one (tests/CLI)
 	std::vector<double> renderTmp;
@@ -849,8 +851,11 @@ struct Sc3Engine::Impl {
 		served = buses;
 		histFrames = frames;
 		hist.assign((size_t)served * 2 * (size_t)histFrames, 0.0f);
+		histBlockLen = n;
+		histValid.assign((size_t)served * (size_t)(histFrames / n), 0);
 		rendered.store(0);
 		underruns.store(0);
+		maxLag.store(0);
 		renderCursor.pos = 0;
 	}
 
@@ -869,9 +874,13 @@ struct Sc3Engine::Impl {
 		std::lock_guard<std::mutex> lk(copyMtx);
 		hist.clear();
 		hist.shrink_to_fit();
+		histValid.clear();
+		histValid.shrink_to_fit();
 		histFrames = 0;
+		histBlockLen = 0;
 		served = 0;
 		rendered.store(0);
+		maxLag.store(0);
 		renderCursor.pos = 0;
 	}
 
@@ -886,13 +895,20 @@ struct Sc3Engine::Impl {
 		const uint64_t base = rendered.load(std::memory_order_relaxed);
 		const long off = (long)(base % (uint64_t)histFrames);
 		const size_t stride = (size_t)2 * (size_t)histFrames;
+		// Lazy-zero: untouched buses are not written at all; the validity ring
+		// tells pullChunk to emit silence for that block slot instead.
+		const long slots = histBlockLen > 0 ? histFrames / histBlockLen : 0;
+		const bool useValid = slots > 0 && histValid.size() == (size_t)served * (size_t)slots;
+		const long slot = useValid ? (long)((base / (uint64_t)histBlockLen) % (uint64_t)slots) : 0;
 		for (long b = 0; b < served; ++b) {
 			float *dst = hist.data() + (size_t)b * stride + off;
-			if (w->mAudioBusTouched[b] == bc)
+			const bool touched = w->mAudioBusTouched[b] == bc;
+			if (touched)
 				std::memcpy(dst, w->mAudioBus + (size_t)b * n, sizeof(float) * (size_t)n);
-			else
+			else if (!useValid)
 				std::memset(dst, 0, sizeof(float) * (size_t)n);
-			std::memcpy(dst + histFrames, dst, sizeof(float) * (size_t)n);
+			if (useValid)
+				histValid[(size_t)b * (size_t)slots + (size_t)slot] = touched ? 1 : 0;
 		}
 		rendered.store(base + (uint64_t)n, std::memory_order_release);
 	}
@@ -992,18 +1008,48 @@ struct Sc3Engine::Impl {
 			const uint64_t cur = rendered.load(std::memory_order_acquire);
 			if (need <= cur) {
 				// Window already rendered: is it still alive in the history?
-				if (cur - pos > (uint64_t)histFrames) {
+				// (copyMtx held: maxLag update is serialized with the render.)
+				const uint64_t lag = cur - pos;
+				// pos == 0 is a cursor that has not been reset yet (first pull
+				// before dsp64's resetCursor): its lag is the stream age, not
+				// drift. The underrun jump below still applies to it.
+				if (pos != 0 && (long)lag > maxLag.load(std::memory_order_relaxed))
+					maxLag.store((long)lag, std::memory_order_relaxed);
+				if (lag > (uint64_t)histFrames) {
 					underruns.fetch_add(1, std::memory_order_relaxed);
 					pos = cur; // jumps to the present: the next block sounds right away
 					return false;
 				}
-				const long src0 = (long)(pos % (uint64_t)histFrames);
 				const size_t stride = (size_t)2 * (size_t)histFrames;
+				const long n = histBlockLen;
+				if (n <= 0)
+					return false;
+				const long slots = histFrames / n;
+				const bool useValid = slots > 0 && histValid.size() == (size_t)served * (size_t)slots;
 				for (int ch = 0; ch < nchan; ++ch) {
-					const float *src = hist.data() + (size_t)(bus + ch) * stride + src0;
+					// Per-block segments: a window can span several blocks (and
+					// the histFrames boundary). Blocks whose bus was not written
+					// (lazy-zero) come out as silence, never as stale data.
+					const float *srcBase = hist.data() + (size_t)(bus + ch) * stride;
 					double *dst = outs[ch] + off;
-					for (long i = 0; i < frames; ++i)
-						dst[i] = (double)src[i];
+					uint64_t p = pos;
+					long done = 0;
+					while (done < frames) {
+						const long inBlock = (long)(p % (uint64_t)n);
+						const long take = std::min<long>(frames - done, n - inBlock);
+						const long slot = (long)((p / (uint64_t)n) % (uint64_t)slots);
+						const bool valid = useValid && histValid[(size_t)(bus + ch) * (size_t)slots + (size_t)slot];
+						const long srcIdx = (long)(p % (uint64_t)histFrames);
+						if (valid) {
+							for (long i = 0; i < take; ++i)
+								dst[done + i] = (double)srcBase[srcIdx + i];
+						} else {
+							for (long i = 0; i < take; ++i)
+								dst[done + i] = 0.0;
+						}
+						p += (uint64_t)take;
+						done += take;
+					}
 				}
 				pos += (uint64_t)frames;
 				return true;
@@ -1897,6 +1943,17 @@ uint64_t Sc3Engine::renderedSamples() const
 long Sc3Engine::underruns() const
 {
 	return m->underruns.load();
+}
+
+long Sc3Engine::histFrames() const
+{
+	std::lock_guard<std::mutex> lk(m->copyMtx);
+	return m->histFrames;
+}
+
+long Sc3Engine::maxLagSamples() const
+{
+	return m->maxLag.load(std::memory_order_relaxed);
 }
 
 void Sc3Engine::resetCursor(Sc3AudioCursor &c) const

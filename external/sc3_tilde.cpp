@@ -63,7 +63,7 @@
 
 #include "Sc3Engine.h"
 
-#define SC3_TILDE_VERSION "0.17.0"
+#define SC3_TILDE_VERSION "0.18.0"
 
 /* Local gain ramp (anti-click). 8 ms is inaudible as a fade and is enough for
    the cut not to be heard. SC's stop is queued AFTER the ramp reached
@@ -96,6 +96,7 @@ typedef struct _sc3 {
 	std::atomic<int> opened;
 	int boot_seen;       /* last boot state reported (3.1: 0 off/1 booting/2 ready/3 failed) */
 	int console_on;      /* mirror the engine text to Max's console (PER INSTANCE) */
+	long postraw;        /* 1 = `post` outlet emits plain symbols, `-> ` stripped */
 	/* 3.8: audio input. `ins` = signal inlets (can only be set at creation,
 	   see `@ins`); the object pushes every host block into the World (Sc3Engine.h). */
 	long ins;
@@ -231,11 +232,66 @@ static void sc3_emit_text(void *outlet, const char *selector, const std::string 
 	}
 }
 
-/* Text through an outlet as a symbol (`post <text>` / `error <text>`). */
+/* @postraw: drop the `-> ` result marker sclang puts at the start of a line
+ * (interpretPrintCmdLine) so the outlet carries the value alone. */
+static std::string sc3_strip_result_marks(const std::string &text)
+{
+	std::string out;
+	out.reserve(text.size());
+	size_t pos = 0;
+	while (pos < text.size()) {
+		size_t nl = text.find('\n', pos);
+		size_t end = nl == std::string::npos ? text.size() : nl;
+		if (end - pos >= 3 && text.compare(pos, 3, "-> ") == 0)
+			pos += 3; /* skip the marker, keep the rest of the line */
+		out.append(text, pos, end - pos);
+		if (nl != std::string::npos)
+			out.push_back('\n');
+		pos = end + 1;
+	}
+	return out;
+}
+
+static void sc3_emit_plain(void *outlet, const std::string &text)
+{
+	/* Selector-less: one symbol per chunk, exactly like sc3_emit_text
+	 * but with outlet_list (outlet_anything needs a real selector —
+	 * NULL segfaults in typedmess_lookup_quiet). No `post` to route. */
+	if (!outlet || text.empty())
+		return;
+	size_t pos = 0;
+	while (pos < text.size()) {
+		size_t end = pos + kMaxChunk;
+		if (end < text.size()) {
+			size_t nl = text.rfind('\n', end);
+			if (nl != std::string::npos && nl >= pos)
+				end = nl + 1;
+		} else {
+			end = text.size();
+		}
+		char buf[kMaxChunk + 1];
+		size_t n = end - pos;
+		std::memcpy(buf, text.data() + pos, n);
+		buf[n] = '\0';
+		t_atom a;
+		atom_setsym(&a, gensym(buf));
+		outlet_list(outlet, NULL, 1, &a);
+		pos = end;
+	}
+}
+
+/* Text through an outlet as a symbol (`post <text>` / `error <text>`).
+ * With @postraw 1, the `post` outlet instead emits plain symbols (no
+ * selector) with the `-> ` result marker stripped — the Max console is
+ * untouched either way (it is fed by sc3_post / sc3_note). */
 static void sc3_emit(t_sc3 *x, void *outlet, const char *selector, const char *text)
 {
 	if (!outlet || !text)
 		return;
+	if (x->postraw && outlet == x->out_post) {
+		sc3_emit_plain(outlet, sc3_strip_result_marks(text));
+		return;
+	}
 	sc3_emit_text(outlet, selector, std::string(text));
 }
 
@@ -480,9 +536,9 @@ static void sc3_report_status(t_sc3 *x)
 		            "only (`console 1` mirrors it here too); %d instance(s) mirror now — "
 		            "if another patch's sc3~ has [print] wired it takes the text first",
 		         gConsoleInstances);
-	sc3_post(x, "  3.5: ch=%ld buses=%ld..%ld (of %ld served) underruns=%ld",
+	sc3_post(x, "  3.5: ch=%ld buses=%ld..%ld (of %ld served) underruns=%ld histFrames=%ld maxLag=%ld",
 	         x->nchan, x->busoff, x->busoff + x->nchan - 1, eng.servedBuses(),
-	         eng.underruns());
+	         eng.underruns(), eng.histFrames(), eng.maxLagSamples());
 	/* dsp64: what MSP hands over to perform64. `S` = signal buffer, `-` = NULL
 	   slot; `peak` is the last block that left the audio outlets. */
 	{
@@ -1458,6 +1514,7 @@ static void *sc3_new(t_symbol *s, long argc, t_atom *argv)
 	   It is set BEFORE attr_args_process: the attribute setter only counts the
 	   change, it does not initialize. */
 	x->console_on = 1;
+	x->postraw = 0;
 	gConsoleInstances++;
 	for (long i = 0; i < 16; ++i)
 		x->input_conn[i] = -1; /* -1 = dsp64 has not run yet */
@@ -1625,6 +1682,14 @@ extern "C" void C74_EXPORT ext_main(void *r)
 	class_addattr(c, attr_offset_new("console", USESYM(long), 0, (method)0L,
 	                                 (method)sc3_console_set,
 	                                 calcoffset(t_sc3, console_on)));
+
+	/* `@postraw 1` = the `post` outlet emits plain symbols (no `post`
+	 * selector) with the `-> ` result marker stripped, so `postln` data can
+	 * be routed to other Max objects without [route]/[regexp]. Default 0;
+	 * saved with the patch. The `error` outlet and the Max console are
+	 * unaffected. */
+	class_addattr(c, attr_offset_new("postraw", USESYM(long), 0, (method)0L,
+	                                 (method)0L, calcoffset(t_sc3, postraw)));
 
 	class_addmethod(c, (method)sc3_bang, "bang", 0);
 	class_addmethod(c, (method)sc3_info, "info", 0);

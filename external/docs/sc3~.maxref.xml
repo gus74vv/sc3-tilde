@@ -278,6 +278,17 @@
 				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
 			</attributelist>
 		</attribute>
+		<attribute name="postraw" get="1" set="1" type="int" size="1">
+			<digest>
+				Plain symbols on the post outlet, no selector, no result marker (default 0)
+			</digest>
+			<description>
+				With 1, the post outlet emits plain symbols (no <m>post</m> selector) with the <m>-&gt; </m> result marker sclang prefixes to results stripped, so <m>postln</m> data can be routed to other Max objects without <o>route</o> or <o>regexp</o>. The <m>error</m> outlet and the Max console mirror are unaffected.
+			</description>
+			<attributelist>
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
 		<attribute name="allowscversion" get="1" set="1" type="int" size="1">
 			<digest>
 				Accept an installed SuperCollider of another minor version

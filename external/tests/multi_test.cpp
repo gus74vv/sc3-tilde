@@ -229,6 +229,46 @@ int main(int argc, char **argv)
 		eng.eval("y = nil;");
 	}
 
+	// --- 4b. window spanning a touched and an untouched block (lazy-zero) ------
+	{
+		eng.eval("y = Synth(\\mtone2);");
+		Sc3AudioCursor span, first;
+		eng.resetCursor(first);
+		std::vector<double> vf(64, -1.0);
+		double *of[1] = {vf.data()};
+		// Poll until a sounding block, then free and poll until the first
+		// silent block: the /n_free is async, so the free must be observed
+		// in the rendered stream, not assumed after one pull.
+		uint64_t lastSoundingStart = 0;
+		bool sawSound = false, sawSilence = false;
+		for (int i = 0; i < 300 && !sawSilence; ++i) {
+			const uint64_t start = first.pos;
+			if (!eng.pull(first, 2, 1, of, 64))
+				break;
+			if (rms(vf) > 0.1) {
+				sawSound = true;
+				lastSoundingStart = start;
+				eng.eval("y.free;");
+			} else if (sawSound) {
+				sawSilence = true; // first block rendered after the free
+			}
+			if (!sawSilence)
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+		check(sawSound && sawSilence, "sounding then silent blocks rendered (lazy-zero span)");
+		// The window starts at the last sounding block: the next block is
+		// untouched, so it must come out as silence, not as a repeat.
+		span.pos = lastSoundingStart;
+		std::vector<double> v128(128, -1.0);
+		double *o128[1] = {v128.data()};
+		check(eng.pull(span, 2, 1, o128, 128), "128-frame window spanning touched + untouched blocks");
+		std::vector<double> h1(v128.begin(), v128.begin() + 64);
+		std::vector<double> h2(v128.begin() + 64, v128.end());
+		check(rms(h1) > 0.1, "first half (touched block) has signal");
+		check(allZero(h2), "second half (untouched block) is exact silence, not a repeat");
+		eng.eval("y = nil;");
+	}
+
 	// --- 5. cursor atrasado ⇒ underrun contado y salto al presente ------------
 	{
 		eng.eval("y = Synth(\\mtone2);");

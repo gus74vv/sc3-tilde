@@ -118,7 +118,7 @@
  * off). 0.9.13: `@theme <name>` with 7 presets — One Dark is the
  * factory palette and the menu of the Inspector is built from the table — plus the
  * individual colors still working as overrides. */
-#define SC_CODE_VERSION "0.10.0"
+#define SC_CODE_VERSION "0.11.0"
 
 /* The palette is an ATTRIBUTE per token group (S5b): the factory values live in
  * the CLASS_ATTR_DEFAULT of ext_main, not here. Only the colors that are not
@@ -1339,6 +1339,7 @@ static t_sc_code *sc_code_new(t_symbol *s, long argc, t_atom *argv) {
 	x->index_warned = 0;
 	x->index_check_ms = 0.;
 	x->completer = new sc_code::Completer();
+	x->compl_receiver = "\x01"; /* sentinel, not a receiver: forces set_external on the first keystroke */
 	x->compl_open = 0;
 	x->compl_cycle = 0;
 	x->compl_start = x->compl_end = 0;
@@ -1721,8 +1722,9 @@ static bool sc_code_compl_refresh(t_sc_code *x, int cycle, int min_prefix) {
 	const std::string text = x->buf->text();
 	const std::string receiver = sc_code_compl_receiver(text, x->buf->caret());
 	if (receiver != x->compl_receiver) {
-		x->compl_receiver = receiver;
 		const bool have_index = x->index && x->index->entries() > 0;
+		if (have_index) /* no index yet: keep the old key so the next keystroke retries */
+			x->compl_receiver = receiver;
 		if (!receiver.empty() && have_index) {
 			/* After a dot: ONLY the methods of the receiver (exclusive), and if the class
 			 * is unknown the generic list instead of nothing. */
@@ -1775,7 +1777,7 @@ static void sc_code_compl_toggle(t_sc_code *x) {
 	if (!x->callaid)
 		return; /* no bar, no session: there is nowhere to show it */
 	x->compl_cycle = 0;
-	x->compl_receiver.clear(); /* fresh candidate source for this caret */
+	x->compl_receiver = "\x01"; /* sentinel: force a fresh candidate source for this caret */
 	sc_code_compl_refresh(x, 0, 0);
 }
 
@@ -2714,7 +2716,8 @@ enum {
 	SC_MENU_DELETE,
 	SC_MENU_SELECTALL,
 	SC_MENU_SAVE,
-	SC_MENU_LOAD
+	SC_MENU_LOAD,
+	SC_MENU_INDEX
 };
 
 /* Name proposed in the save panel: the basename of `@file` or "sc_code.scd". The
@@ -2769,6 +2772,17 @@ static void sc_code_menu_load(t_sc_code *x) {
 	}
 }
 
+/* Regenerate the class-library index on demand (context menu): same path as the
+ * `index` message — it only EMITS the generator through the 'eval' outlet, so a
+ * `sc3~` must be wired there. The 1 Hz refresh picks the new dump up on the next
+ * mtime/size change. Manual only: nothing here fires on its own (unlike scmax~,
+ * which has the engine in-process and auto-generates when the dump is missing). */
+static void sc_code_menu_index(t_sc_code *x) {
+	if (!x->callaid || !x->index)
+		return;
+	sc_code_index_msg(x, NULL, 0, NULL);
+}
+
 static void sc_code_menu_action(t_sc_code *x, int item) {
 	const int line_before = x->buf->line_of_offset(x->buf->caret());
 	const int len_before = x->buf->length();
@@ -2811,6 +2825,9 @@ static void sc_code_menu_action(t_sc_code *x, int item) {
 	case SC_MENU_LOAD:
 		sc_code_menu_load(x);
 		break;
+	case SC_MENU_INDEX:
+		sc_code_menu_index(x);
+		break;
 	default:
 		return;
 	}
@@ -2842,6 +2859,8 @@ static void sc_code_popup_menu(t_sc_code *x, t_object *patcherview, t_pt pt) {
 	jpopupmenu_additem(menu, SC_MENU_SAVE, sc_code_has_file(x) ? "Save to .scd" : "Save to .scd…", NULL, 0, 0,
 					   NULL);
 	jpopupmenu_additem(menu, SC_MENU_LOAD, "Load from .scd…", NULL, 0, 0, NULL);
+	jpopupmenu_addseparator(menu);
+	jpopupmenu_additem(menu, SC_MENU_INDEX, "Regenerate index", NULL, 0, !x->callaid || !x->index, NULL);
 
 	/* `pt` is in BOX-local coordinates (the same space as the hit tests above: 0,0
 	 * is the top-left corner of the box), while `patcherview_canvas_to_screen`

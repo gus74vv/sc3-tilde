@@ -254,6 +254,8 @@ public:
 	long servedBuses() const;   // min(worldBuses, kServedBuses) — 0 if not ready
 	uint64_t renderedSamples() const; // samples advanced since the last setup
 	long underruns() const;     // cursors that fell behind (diagnostics)
+	long histFrames() const;    // history window in samples (0 if not set up)
+	long maxLagSamples() const; // largest (rendered - cursor) seen, samples (diagnostics)
 	// Points the cursor at the "now" of the stream (for dsp64: an instance that
 	// starts must not read old samples nor ask for a jump backwards).
 	void resetCursor(Sc3AudioCursor &c) const;
